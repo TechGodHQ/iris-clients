@@ -17,7 +17,7 @@
     "@techgod/iris-client": "0.4.0",
     "expo": "~57.0.30",
     "expo-constants": "~57.0.21",
-    "expo-linking": "~57.0.13",
+    "expo-linking": "~57.0.14",
     "expo-router": "~57.0.28",
     "expo-status-bar": "~57.0.1",
     "react": "19.2.3",
