@@ -2,7 +2,7 @@
 
 FROM node:24-bookworm-slim AS web
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 RUN npm ci
 COPY . .
 ENV CI=1
