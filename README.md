@@ -42,9 +42,36 @@ npx playwright install chromium
 npm run test:browser
 ```
 
+## Tailnet gateway (IRISC-16)
+
+`gateway/` serves this static export and proxies Iris API calls with the bearer token added server-side, so the browser and the future Android app never hold an Iris token. It is intended to run behind `tailscale serve`, which injects `Tailscale-User-Login`: requests without that header, or with a login outside the allowlist, receive 403 before anything reaches Iris. `/health` stays open for checks.
+
+Environment variables:
+
+- `IRIS_BASE_URL` — Iris base URL the gateway forwards to (required).
+- `IRIS_API_TOKEN` — Iris bearer token, held only in the gateway process (required).
+- `GATEWAY_ALLOWED_LOGINS` — comma-separated Tailscale logins allowed through (required).
+- `PORT` — listen port, default `8080`.
+- `STATIC_DIR` — exported web root, default `dist` (the image sets `/app/dist`).
+
+Build and run the container:
+
+```sh
+docker build -f gateway/Dockerfile -t iris-gateway .
+docker run --rm -p 8080:8080 \
+  -e IRIS_BASE_URL=https://iris.example.ts.net \
+  -e IRIS_API_TOKEN=... \
+  -e GATEWAY_ALLOWED_LOGINS=you@example.com \
+  iris-gateway
+```
+
+Then expose it only through `tailscale serve` (do not publish a public port). Deployment on the tailnet is tracked separately as INFRA-34; this component does not provision the token, restart Iris, or publish anything.
+
+Integration tests: `node --test gateway/test` runs the gateway against a stub Iris without Docker. `docker compose -f gateway/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test` runs the same assertions against the built image; CI runs it on every PR.
+
 ## Environment
 
-No runtime env vars. The endpoint URL and bearer token are entered in the UI at runtime and held **only in module-level memory** for the tab lifetime. They are never written to localStorage, sessionStorage, cookies, or URL params.
+The static client has no runtime env vars; the gateway above holds its own. The endpoint URL and bearer token are entered in the UI at runtime and held **only in module-level memory** for the tab lifetime. They are never written to localStorage, sessionStorage, cookies, or URL params.
 
 ## Endpoint URL policy
 

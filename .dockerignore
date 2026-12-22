@@ -1,0 +1,7 @@
+.git
+node_modules
+dist
+.expo
+test-results
+playwright-report
+.creed/.outputs
