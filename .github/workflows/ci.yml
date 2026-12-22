@@ -65,8 +65,9 @@ jobs:
 
       - name: npm audit (--omit=dev, document upstream)
         run: |
-          # Audit prod deps only. Known upstream Expo transitive issues are
-          # documented in README "Audit Blockers" section — no blind force-fix.
+          # Audit prod deps only. The remaining semver-major-only upstream issues
+          # are documented in README "Audit blockers and acceptance boundary" — no
+          # blind force-fix.
           npm audit --omit=dev --json > /tmp/audit.json || true
           node -e "
             const r = require('/tmp/audit.json');

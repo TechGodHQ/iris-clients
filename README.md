@@ -78,9 +78,15 @@ Thread fields used: `id` (UUID, mandatory), `source` (mandatory), `last_message_
 
 Pagination cursor format: `last_message_at|source|id` (tie-safe per API contract).
 
-## Audit and acceptance boundary
+## Audit blockers and acceptance boundary
 
-The measured `npm audit --omit=dev` baseline reports **25 findings: 15 high, 10 moderate, 0 critical**. These include transitive Expo/Metro build-tool paths (node-forge signature validation and braces denial of service), and router query-string/decode-uri-component and native tooling dependencies. They are **not accepted as production-safe**. CI currently rejects critical findings and reports the full audit; its green result is a functional gate, not a clean security audit. Review patched upstream or narrowly compatible dependency remedies before any release/deployment. Do not blindly apply `npm audit fix --force`: the returned plan includes incompatible major downgrades, and is not the only possible remediation strategy. Audit counts are the observed initial baseline, not a promise they remain unchanged.
+After the IRISC-7 compatible remediation (`npm audit fix --package-lock-only --omit=dev`, no force, plus the `expo-linking` `~57.0.14` patch bump required by `expo install --check`), the measured `npm audit --package-lock-only --omit=dev` result is **6 findings: 3 high, 3 moderate, 0 critical**. The pre-remediation lockfile at `c5b5ee4` measured 17 findings (1 critical, 7 high, 9 moderate) when this change was made; earlier text in this section recorded an older 25-finding baseline.
+
+The six remaining findings all require a semver-major dependency change and are deliberately **not** applied here:
+- `expo-router` (high) and its transitive `query-string` (high) / `decode-uri-component` (high) — the only listed fix is `expo-router` 58.1.1, a major upgrade outside the SDK 57 line.
+- `expo`, `@expo/fingerprint`, `minimatch` (moderate) — the only listed fix is downgrading `expo` to 52.0.49, a breaking major change.
+
+These are **not accepted as production-safe**. CI rejects any critical finding and reports the full audit; its green result is a functional gate, not a clean security audit. Major Expo/expo-router work needs its own decision and ticket. Do not blindly apply `npm audit fix --force`: the returned plan includes incompatible major downgrades. Audit counts are the observed result at the commit that introduced this text, not a promise they remain unchanged.
 
 Lockfile peer resolution is explicit in `.npmrc` (`legacy-peer-deps=true`) because the initial Expo/Jest peer graph needs it. `expo install --check` and actual browser export/test gates check compatibility; this workaround remains visible rather than a hidden install flag.
 
