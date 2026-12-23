@@ -1,0 +1,22 @@
+name: Gateway
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+jobs:
+  gateway:
+    name: Gateway image and compose integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image and run integration test
+        run: docker compose -f gateway/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f gateway/docker-compose.test.yml down -v --remove-orphans

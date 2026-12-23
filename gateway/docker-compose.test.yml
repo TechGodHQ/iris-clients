@@ -1,0 +1,35 @@
+services:
+  stub:
+    image: node:24-alpine
+    command: ["node", "/app/stub-iris.js"]
+    environment:
+      PORT: "9100"
+    volumes:
+      - ./scripts:/app:ro
+    expose:
+      - "9100"
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    environment:
+      IRIS_BASE_URL: http://stub:9100
+      IRIS_API_TOKEN: compose-test-server-token-canary
+      GATEWAY_ALLOWED_LOGINS: shiv@example.com,ops@example.com
+    depends_on:
+      - stub
+    expose:
+      - "8080"
+
+  test:
+    image: node:24-alpine
+    command: ["node", "/app/compose-test.js"]
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      STUB_URL: http://stub:9100
+      IRIS_API_TOKEN: compose-test-server-token-canary
+    volumes:
+      - ./scripts:/app:ro
+    depends_on:
+      - gateway
