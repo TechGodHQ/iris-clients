@@ -2,9 +2,13 @@
  * useThreads hook with in-flight guard to prevent pagination races.
  * - Single in-flight request at a time (via generation counter)
  * - Preserves existing rows on page-load-more error with inline error
- * - Logout/unmount/new-credentials invalidate stale responses
+ * - Mount/new-gateway invalidate stale responses
  * - FlatList onEndReached disabled in favour of explicit Load More button
  *   for browser-first pilot (avoids infinite auto-fetch against fixtures)
+ *
+ * The client has no login step: errors are gateway outcomes.
+ * 403 means the gateway refused this device (tailnet identity mismatch);
+ * 401 means Iris rejected the gateway's server-side credential.
  */
 import { useState, useCallback, useRef } from "react";
 import { fetchThreadPage, ApiError, type ThreadPage } from "../lib/iris-api";
@@ -16,9 +20,31 @@ export type ThreadsState =
   | { status: "loaded"; threads: IrisThread[]; nextCursor: string | null; loadMoreError: string | null }
   | { status: "error"; message: string };
 
+export const DEVICE_NOT_ALLOWED_MESSAGE =
+  "This device isn't allowed to use this gateway. It may be signed in to the wrong tailnet account.";
+export const GATEWAY_REJECTED_MESSAGE = "Iris rejected the gateway.";
+export const GENERIC_LOAD_ERROR = "Failed to load threads";
+export const GENERIC_LOAD_MORE_ERROR = "Failed to load more threads";
+
+export function describeLoadError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 403) return DEVICE_NOT_ALLOWED_MESSAGE;
+    if (err.status === 401) return GATEWAY_REJECTED_MESSAGE;
+  }
+  return GENERIC_LOAD_ERROR;
+}
+
+export function describeLoadMoreError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 403) return DEVICE_NOT_ALLOWED_MESSAGE;
+    if (err.status === 401) return GATEWAY_REJECTED_MESSAGE;
+  }
+  return GENERIC_LOAD_MORE_ERROR;
+}
+
 export function useThreads() {
   const [state, setState] = useState<ThreadsState>({ status: "idle" });
-  // Generation counter: incremented on logout/reset so stale callbacks ignore results
+  // Generation counter: incremented on reset so stale callbacks ignore results
   const genRef = useRef(0);
   // In-flight guard: true while any fetch is running
   const inflightRef = useRef(false);
@@ -30,7 +56,7 @@ export function useThreads() {
     setState({ status: "loading" });
     try {
       const page: ThreadPage = await fetchThreadPage();
-      if (genRef.current !== gen) return; // stale — logout happened
+      if (genRef.current !== gen) return; // stale — reset happened
       setState({
         status: "loaded",
         threads: page.threads,
@@ -39,11 +65,7 @@ export function useThreads() {
       });
     } catch (err) {
       if (genRef.current !== gen) return;
-      if (err instanceof ApiError && err.status === 401) {
-        setState({ status: "error", message: "Unauthorized — check your token" });
-      } else {
-        setState({ status: "error", message: "Failed to load threads" });
-      }
+      setState({ status: "error", message: describeLoadError(err) });
     } finally {
       inflightRef.current = false;
     }
@@ -73,14 +95,11 @@ export function useThreads() {
     } catch (err) {
       if (genRef.current !== gen) return;
       // Preserve existing rows, surface inline error
-      const msg = err instanceof ApiError && err.status === 401
-        ? "Unauthorized"
-        : "Failed to load more threads";
       setState({
         status: "loaded",
         threads: existingThreads,
         nextCursor: existingCursor,
-        loadMoreError: msg,
+        loadMoreError: describeLoadMoreError(err),
       });
     } finally {
       inflightRef.current = false;

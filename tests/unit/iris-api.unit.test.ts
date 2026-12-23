@@ -1,8 +1,11 @@
 /**
- * Unit tests for iris-api.ts fetchThreadPage — RED/GREEN
+ * Unit tests for iris-api.ts fetchThreadPage under the gateway shape.
+ *
+ * The client is constructed with the gateway API base only: the generated SDK
+ * must receive no token and this app must never add an Authorization header.
  */
 import { fetchThreadPage, PAGE_SIZE } from "../../src/lib/iris-api";
-import { setCredentials, clearCredentials } from "../../src/lib/auth";
+import { setGatewayUrlOverride } from "../../src/lib/gateway";
 import {
   pageThreads,
   parseThreadCursor,
@@ -10,13 +13,17 @@ import {
   THREADS_PAGE1,
   THREADS_PAGE2,
   TIE_TIMESTAMP,
-} from "../browser/fixture-server";
+} from "../browser/thread-paging";
 
 const mockListThreads = jest.fn();
+const mockIrisClient = jest.fn().mockImplementation(() => ({
+  listThreads: mockListThreads,
+}));
+
 jest.mock("@techgod/iris-client", () => ({
-  IrisClient: jest.fn().mockImplementation(() => ({
-    listThreads: mockListThreads,
-  })),
+  IrisClient: function IrisClientMock(options: unknown) {
+    return mockIrisClient(options);
+  },
   ApiError: class ApiError extends Error {
     status: number;
     body: unknown;
@@ -29,7 +36,8 @@ jest.mock("@techgod/iris-client", () => ({
   },
 }));
 
-const CREDS = { baseUrl: "https://iris.test.invalid", token: "tok_test" };
+const GATEWAY = "https://iris.test.invalid";
+const API_BASE = `${GATEWAY}/api`;
 
 // Valid synthetic thread fixture — UUIDs, descending dates
 const makeThread = (i: number) => ({
@@ -45,14 +53,25 @@ const PAGE1 = Array.from({ length: PAGE_SIZE }, (_, i) => makeThread(i));
 
 describe("fetchThreadPage", () => {
   beforeEach(() => {
-    setCredentials(CREDS);
+    setGatewayUrlOverride(GATEWAY);
     mockListThreads.mockReset();
+    mockIrisClient.mockClear();
   });
-  afterEach(() => clearCredentials());
+  afterEach(() => setGatewayUrlOverride(null));
 
-  it("throws when not authenticated", async () => {
-    clearCredentials();
-    await expect(fetchThreadPage()).rejects.toThrow("Not authenticated");
+  it("throws when no gateway is configured", async () => {
+    setGatewayUrlOverride(null);
+    process.env.EXPO_PUBLIC_GATEWAY_URL = "";
+    await expect(fetchThreadPage()).rejects.toThrow("Gateway URL is not configured");
+  });
+
+  it("builds the SDK client with the gateway /api base and no token", async () => {
+    mockListThreads.mockResolvedValue([]);
+    await fetchThreadPage();
+    expect(mockIrisClient).toHaveBeenCalledTimes(1);
+    const options = mockIrisClient.mock.calls[0][0] as Record<string, unknown>;
+    expect(options).toEqual({ baseUrl: API_BASE });
+    expect("token" in options).toBe(false);
   });
 
   it("calls listThreads with limit=PAGE_SIZE and no cursor on first page", async () => {
@@ -110,6 +129,12 @@ describe("fetchThreadPage", () => {
     expect(page.nextCursor).not.toContain("||");
   });
 
+  it("propagates ApiError 403 from listThreads", async () => {
+    const { ApiError } = jest.requireMock("@techgod/iris-client");
+    mockListThreads.mockRejectedValue(new ApiError(403, { error: "forbidden" }));
+    await expect(fetchThreadPage()).rejects.toMatchObject({ status: 403 });
+  });
+
   it("propagates ApiError 401 from listThreads", async () => {
     const { ApiError } = jest.requireMock("@techgod/iris-client");
     mockListThreads.mockRejectedValue(new ApiError(401, { error: "Unauthorized" }));
@@ -124,18 +149,20 @@ describe("fetchThreadPage", () => {
  * canned response swapped by call count.
  */
 describe("fixture cursor contract (IRISC-19)", () => {
-  beforeEach(() => setCredentials(CREDS));
-  afterEach(() => clearCredentials());
+  beforeEach(() => setGatewayUrlOverride(GATEWAY));
+  afterEach(() => setGatewayUrlOverride(null));
 
   it("emitted cursor round-trips through the fixture parser to the neighbouring page", async () => {
     mockListThreads.mockResolvedValue(THREADS_PAGE1);
     const page1 = await fetchThreadPage();
 
     expect(page1.nextCursor).not.toBeNull();
-    const parsed = parseThreadCursor(page1.nextCursor as string);
+    const cursor = page1.nextCursor as string;
+    const parsed = parseThreadCursor(cursor);
     expect(parsed.kind).toBe("compound");
+    if (parsed.kind !== "compound") throw new Error("expected a compound cursor");
 
-    const page2 = pageThreads(THREADS_ALL, page1.nextCursor, PAGE_SIZE);
+    const page2 = pageThreads(THREADS_ALL, cursor, PAGE_SIZE);
     expect(page2.status).toBe(200);
     if (page2.status !== 200) throw new Error("expected an accepted cursor");
     expect(page2.threads.map((t) => t.id)).toEqual(THREADS_PAGE2.map((t) => t.id));
@@ -156,7 +183,9 @@ describe("fixture cursor contract (IRISC-19)", () => {
 
     const compound = pageThreads(
       THREADS_ALL,
-      `${TIE_TIMESTAMP}|${THREADS_PAGE1[THREADS_PAGE1.length - 1].source}|${THREADS_PAGE1[THREADS_PAGE1.length - 1].id}`,
+      `${TIE_TIMESTAMP}|${THREADS_PAGE1[THREADS_PAGE1.length - 1].source}|${
+        THREADS_PAGE1[THREADS_PAGE1.length - 1].id
+      }`,
       PAGE_SIZE
     );
     expect(compound.status).toBe(200);

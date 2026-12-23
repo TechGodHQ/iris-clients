@@ -8,12 +8,12 @@ import {
   ActivityIndicator,
   SafeAreaView,
 } from "react-native";
-import { clearCredentials } from "../lib/auth";
 import { useThreads } from "../hooks/useThreads";
 import type { IrisThread } from "../types/thread";
 
 interface Props {
-  onLogout: () => void;
+  /** Native only: opens the gateway URL settings screen. */
+  onOpenSettings?: () => void;
 }
 
 function formatDate(iso: string): string {
@@ -75,18 +75,12 @@ function ThreadRow({ thread }: { thread: IrisThread }) {
   );
 }
 
-export default function ThreadsScreen({ onLogout }: Props) {
-  const { state, load, loadMore, reset } = useThreads();
+export default function ThreadsScreen({ onOpenSettings }: Props) {
+  const { state, load, loadMore } = useThreads();
 
   React.useEffect(() => {
     load();
   }, [load]);
-
-  const handleLogout = React.useCallback(() => {
-    clearCredentials();
-    reset();
-    onLogout();
-  }, [reset, onLogout]);
 
   const handleRetry = React.useCallback(() => {
     load();
@@ -105,15 +99,17 @@ export default function ThreadsScreen({ onLogout }: Props) {
         <Text style={styles.headerTitle} accessibilityRole="header">
           Threads
         </Text>
-        <TouchableOpacity
-          onPress={handleLogout}
-          testID="logout-button"
-          accessibilityRole="button"
-          accessibilityLabel="Logout"
-          style={styles.logoutBtn}
-        >
-          <Text style={styles.logoutText}>Logout</Text>
-        </TouchableOpacity>
+        {onOpenSettings ? (
+          <TouchableOpacity
+            onPress={onOpenSettings}
+            testID="settings-button"
+            accessibilityRole="button"
+            accessibilityLabel="Gateway settings"
+            style={styles.headerBtn}
+          >
+            <Text style={styles.headerBtnText}>Settings</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       {/* Loading */}
@@ -142,16 +138,6 @@ export default function ThreadsScreen({ onLogout }: Props) {
           >
             <Text style={styles.retryText}>Retry</Text>
           </TouchableOpacity>
-          {state.message.toLowerCase().includes("unauthorized") && (
-            <TouchableOpacity
-              style={styles.reconnectBtn}
-              onPress={handleLogout}
-              testID="reconnect-button"
-              accessibilityRole="button"
-            >
-              <Text style={styles.reconnectText}>Reconnect with different credentials</Text>
-            </TouchableOpacity>
-          )}
         </View>
       )}
 
@@ -221,7 +207,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#f8fafc",
   },
-  logoutBtn: {
+  headerBtn: {
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: 6,
@@ -229,7 +215,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#334155",
   },
-  logoutText: {
+  headerBtnText: {
     color: "#94a3b8",
     fontSize: 13,
     fontWeight: "500",
@@ -262,17 +248,6 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "600",
     fontSize: 14,
-  },
-  reconnectBtn: {
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#475569",
-  },
-  reconnectText: {
-    color: "#94a3b8",
-    fontSize: 13,
   },
   emptyText: {
     color: "#f8fafc",

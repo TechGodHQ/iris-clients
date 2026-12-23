@@ -9,54 +9,40 @@ import {
   Platform,
   ActivityIndicator,
 } from "react-native";
-import { setCredentials, validateEndpoint } from "../lib/auth";
+import { storeGatewayUrl } from "../lib/gateway";
 
 interface Props {
-  onAuthenticated: () => void;
+  initialUrl: string | null;
+  onSaved: (url: string) => void;
+  /** Present when a gateway URL is already configured (settings is optional). */
+  onCancel?: () => void;
 }
 
-export default function LoginScreen({ onAuthenticated }: Props) {
-  const [endpoint, setEndpoint] = React.useState("");
-  const [token, setToken] = React.useState("");
+/**
+ * Native-only settings screen for the tailnet gateway URL.
+ *
+ * There is deliberately no token field: the gateway holds the Iris bearer
+ * token server-side and tailnet membership is the login. The URL is validated
+ * (https, or http only for loopback/verified Tailscale hosts) and stored on
+ * the device.
+ */
+export default function GatewaySettingsScreen({ initialUrl, onSaved, onCancel }: Props) {
+  const [value, setValue] = React.useState(initialUrl ?? "");
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const tokenInputRef = React.useRef<TextInput>(null);
 
-  const handleSubmit = React.useCallback(async () => {
+  const handleSave = React.useCallback(async () => {
     setError(null);
-    const trimmedToken = token.trim();
-    if (!endpoint.trim()) {
-      setError("Endpoint URL is required");
-      return;
-    }
-    if (!trimmedToken) {
-      setError("Bearer token is required");
-      return;
-    }
-
-    let cleanedUrl: string;
-    try {
-      cleanedUrl = validateEndpoint(endpoint);
-    } catch (e) {
-      setError((e as Error).message);
-      return;
-    }
-
     setLoading(true);
     try {
-      setCredentials({ baseUrl: cleanedUrl, token: trimmedToken });
-      onAuthenticated();
-    } catch {
-      setError("Authentication setup failed");
+      const cleaned = await storeGatewayUrl(value);
+      onSaved(cleaned);
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [endpoint, token, onAuthenticated]);
-
-  const handleEndpointSubmit = React.useCallback(() => {
-    // Enter on endpoint focuses token (returnKeyType="next")
-    tokenInputRef.current?.focus();
-  }, []);
+  }, [value, onSaved]);
 
   return (
     <KeyboardAvoidingView
@@ -65,66 +51,60 @@ export default function LoginScreen({ onAuthenticated }: Props) {
     >
       <View style={styles.card}>
         <Text style={styles.title} accessibilityRole="header">
-          Iris Clients
+          Gateway
         </Text>
-        <Text style={styles.subtitle}>Connect to your Iris instance</Text>
+        <Text style={styles.subtitle}>
+          Enter your Iris gateway address (for example https://iris.your-tailnet.ts.net).
+          The gateway holds the Iris token; no token is entered or stored here.
+        </Text>
 
-        <Text style={styles.label}>Endpoint URL</Text>
+        <Text style={styles.label}>Gateway URL</Text>
         <TextInput
           style={styles.input}
-          value={endpoint}
-          onChangeText={setEndpoint}
-          placeholder="https://iris.example.com"
+          value={value}
+          onChangeText={setValue}
+          placeholder="https://iris.your-tailnet.ts.net"
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
-          testID="endpoint-input"
-          onSubmitEditing={handleEndpointSubmit}
-          returnKeyType="next"
-          accessibilityLabel="Endpoint URL"
-          blurOnSubmit={false}
-        />
-
-        <Text style={styles.label}>Bearer Token</Text>
-        <TextInput
-          ref={tokenInputRef}
-          style={styles.input}
-          value={token}
-          onChangeText={setToken}
-          placeholder="tok_..."
-          secureTextEntry
-          autoCapitalize="none"
-          autoCorrect={false}
-          testID="token-input"
-          onSubmitEditing={handleSubmit}
+          testID="gateway-url-input"
+          onSubmitEditing={handleSave}
           returnKeyType="go"
-          accessibilityLabel="Bearer token"
+          accessibilityLabel="Gateway URL"
         />
 
         {error && (
-          <Text
-            style={styles.error}
-            testID="login-error"
-            accessibilityRole="alert"
-          >
+          <Text style={styles.error} testID="gateway-error" accessibilityRole="alert">
             {error}
           </Text>
         )}
 
         <TouchableOpacity
           style={[styles.button, loading && styles.buttonDisabled]}
-          onPress={handleSubmit}
+          onPress={handleSave}
           disabled={loading}
-          testID="login-button"
+          testID="gateway-save-button"
           accessibilityRole="button"
-          accessibilityLabel="Connect"
+          accessibilityLabel="Save gateway URL"
         >
           {loading ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={styles.buttonText}>Connect</Text>
+            <Text style={styles.buttonText}>Save</Text>
           )}
         </TouchableOpacity>
+
+        {onCancel ? (
+          <TouchableOpacity
+            style={styles.cancelButton}
+            onPress={onCancel}
+            testID="gateway-cancel-button"
+            accessibilityRole="button"
+            accessibilityLabel="Cancel gateway settings"
+          >
+            <Text style={styles.cancelText}>Cancel</Text>
+          </TouchableOpacity>
+        ) : null}
 
         <Text style={styles.attribution}>
           Powered by Iris · @techgod/iris-client v0.4.0
@@ -200,6 +180,18 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "600",
     fontSize: 15,
+  },
+  cancelButton: {
+    borderRadius: 8,
+    padding: 12,
+    alignItems: "center",
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: "#475569",
+  },
+  cancelText: {
+    color: "#94a3b8",
+    fontSize: 14,
   },
   attribution: {
     fontSize: 11,

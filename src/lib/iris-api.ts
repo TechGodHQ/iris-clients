@@ -1,9 +1,12 @@
 /**
  * Iris client factory. Wraps @techgod/iris-client IrisClient.
- * Never exposes token to logs, error messages, or URLs.
+ *
+ * The client is built with the gateway API base only — no token is passed and
+ * no Authorization header is added by this app. The tailnet gateway holds the
+ * Iris bearer token server-side, and tailnet membership is the login.
  */
 import { IrisClient, ApiError } from "@techgod/iris-client";
-import { getCredentials } from "./auth";
+import { apiBaseUrl } from "./gateway";
 import { refineThread, type IrisThread } from "../types/thread";
 
 export { ApiError };
@@ -16,9 +19,7 @@ export interface ThreadPage {
 }
 
 function makeClient(): IrisClient {
-  const creds = getCredentials();
-  if (!creds) throw new Error("Not authenticated");
-  return new IrisClient({ baseUrl: creds.baseUrl, token: creds.token });
+  return new IrisClient({ baseUrl: apiBaseUrl() });
 }
 
 export async function fetchThreadPage(cursor?: string): Promise<ThreadPage> {
