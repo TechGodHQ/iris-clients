@@ -58,7 +58,7 @@ Build and run the container:
 
 ```sh
 docker build -f gateway/Dockerfile -t iris-gateway .
-docker run --rm -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   -e IRIS_BASE_URL=https://iris.example.ts.net \
   -e IRIS_API_TOKEN=... \
   -e GATEWAY_ALLOWED_LOGINS=you@example.com \
