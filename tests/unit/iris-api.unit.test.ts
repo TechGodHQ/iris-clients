@@ -3,6 +3,14 @@
  */
 import { fetchThreadPage, PAGE_SIZE } from "../../src/lib/iris-api";
 import { setCredentials, clearCredentials } from "../../src/lib/auth";
+import {
+  pageThreads,
+  parseThreadCursor,
+  THREADS_ALL,
+  THREADS_PAGE1,
+  THREADS_PAGE2,
+  TIE_TIMESTAMP,
+} from "../browser/fixture-server";
 
 const mockListThreads = jest.fn();
 jest.mock("@techgod/iris-client", () => ({
@@ -106,5 +114,70 @@ describe("fetchThreadPage", () => {
     const { ApiError } = jest.requireMock("@techgod/iris-client");
     mockListThreads.mockRejectedValue(new ApiError(401, { error: "Unauthorized" }));
     await expect(fetchThreadPage()).rejects.toMatchObject({ status: 401 });
+  });
+});
+
+/**
+ * IRISC-19: the emitted cursor must round-trip through the fixture's parser and
+ * page the fixture the way Iris's HTTP route does, including timestamp ties.
+ * Exercises the documented contract (api/operations.yaml:37-41) rather than a
+ * canned response swapped by call count.
+ */
+describe("fixture cursor contract (IRISC-19)", () => {
+  beforeEach(() => setCredentials(CREDS));
+  afterEach(() => clearCredentials());
+
+  it("emitted cursor round-trips through the fixture parser to the neighbouring page", async () => {
+    mockListThreads.mockResolvedValue(THREADS_PAGE1);
+    const page1 = await fetchThreadPage();
+
+    expect(page1.nextCursor).not.toBeNull();
+    const parsed = parseThreadCursor(page1.nextCursor as string);
+    expect(parsed.kind).toBe("compound");
+
+    const page2 = pageThreads(THREADS_ALL, page1.nextCursor, PAGE_SIZE);
+    expect(page2.status).toBe(200);
+    if (page2.status !== 200) throw new Error("expected an accepted cursor");
+    expect(page2.threads.map((t) => t.id)).toEqual(THREADS_PAGE2.map((t) => t.id));
+
+    // The neighbouring page neither repeats nor skips the threads tied across
+    // the page-1 boundary, and the union is the complete ordered list.
+    const ids = [...page1.threads.map((t) => t.id), ...page2.threads.map((t) => t.id)];
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(THREADS_ALL.map((t) => t.id));
+  });
+
+  it("bare-timestamp cursor across the tie returns a shorter page", () => {
+    const bare = pageThreads(THREADS_ALL, TIE_TIMESTAMP, PAGE_SIZE);
+    expect(bare.status).toBe(200);
+    if (bare.status !== 200) throw new Error("expected a bare timestamp cursor to be accepted");
+    // The tied thread that opens page 2 is silently dropped by the bare form.
+    expect(bare.threads.map((t) => t.id)).toEqual([THREADS_PAGE2[1].id]);
+
+    const compound = pageThreads(
+      THREADS_ALL,
+      `${TIE_TIMESTAMP}|${THREADS_PAGE1[THREADS_PAGE1.length - 1].source}|${THREADS_PAGE1[THREADS_PAGE1.length - 1].id}`,
+      PAGE_SIZE
+    );
+    expect(compound.status).toBe(200);
+    if (compound.status !== 200) throw new Error("expected a compound cursor to be accepted");
+    expect(compound.threads).toHaveLength(2);
+    expect(compound.threads.map((t) => t.id)).toEqual(THREADS_PAGE2.map((t) => t.id));
+  });
+
+  it("rejects malformed, wrong-arity, unknown-source and unknown-id cursors", () => {
+    const tieThread = THREADS_PAGE1[THREADS_PAGE1.length - 1];
+    const cases = [
+      "not-a-date", // malformed bare timestamp
+      "2026-10-01T10:00:00.000Z|gmail", // wrong arity (2 parts)
+      `${TIE_TIMESTAMP}|gmail|${tieThread.id}|extra`, // wrong arity (4 parts)
+      `${TIE_TIMESTAMP}|imap|${tieThread.id}`, // unknown source
+      `${TIE_TIMESTAMP}|gmail|550e8400-e29b-41d4-a716-0000000000ff`, // unknown id
+      `${TIE_TIMESTAMP}|gmail|not-a-uuid`, // malformed id
+    ];
+    for (const cursor of cases) {
+      const result = pageThreads(THREADS_ALL, cursor, PAGE_SIZE);
+      expect(result.status).toBe(400);
+    }
   });
 });

@@ -13,11 +13,13 @@ import {
   startFixtureServer,
   resetScenarios,
   setScenario,
+  setThreadsCursorFailure,
   FIXTURE_TOKEN,
   FIXTURE_ENDPOINT,
+  THREADS_ALL,
   THREADS_PAGE1,
   THREADS_PAGE2,
-  makeThread,
+  TIE_TIMESTAMP,
 } from "./fixture-server";
 
 // ---------------------------------------------------------------------------
@@ -338,102 +340,155 @@ test.describe("Threads list — real fixture HTTP", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Pagination — real fixture server cursor
+// Pagination — real fixture server cursor contract (IRISC-19)
+//
+// The fixture pages /threads the way Iris documents list_threads: a compound
+// `<RFC3339>|<source>|<uuid>` cursor, descending order with a stable tie-break,
+// honoured limit and a short final page. No canned body is swapped by call
+// count here; the only overrides are transport failures.
 // ---------------------------------------------------------------------------
 
-test.describe("Pagination", () => {
-  test("load-more button visible when full page (20) returned", async ({ page }) => {
+test.describe("Pagination — fixture cursor contract", () => {
+  const page1Last = THREADS_PAGE1[THREADS_PAGE1.length - 1];
+  const EXPECTED_CURSOR = `${page1Last.last_message_at}|${page1Last.source}|${page1Last.id}`;
+
+  const rowIds = (page: Page) =>
+    page
+      .locator('[data-testid^="thread-row-"]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute("data-testid") as string));
+
+  test("load-more button visible when the fixture returns a full page (20)", async ({ page }) => {
     await page.goto("/");
     await loginOk(page);
     await expect(page.locator('[data-testid="threads-list"]')).toBeVisible({ timeout: 8000 });
     await expect(page.locator('[data-testid="load-more-button"]')).toBeVisible();
   });
 
-  test("no load-more button when partial page returned", async ({ page }) => {
+  test("no load-more button when the first page is short", async ({ page }) => {
     setScenario("/threads", () => ({ status: 200, body: THREADS_PAGE2 }));
+
     await page.goto("/");
     await loginOk(page);
     await expect(page.locator('[data-testid="threads-list"]')).toBeVisible({ timeout: 8000 });
     await expect(page.locator('[data-testid="load-more-button"]')).not.toBeVisible();
   });
 
-  test("load-more sends GET /threads with cursor query param", async ({ page }) => {
-    const cursorsReceived: string[] = [];
-    let callCount = 0;
-
-    setScenario("/threads", () => {
-      callCount++;
-      return { status: 200, body: callCount === 1 ? THREADS_PAGE1 : THREADS_PAGE2 };
-    });
-
-    await page.goto("/");
+  test("load more appends exactly the next page and the button disappears", async ({ page }) => {
+    const cursors: string[] = [];
     await page.route(`${FIXTURE_ENDPOINT}/threads*`, async (route) => {
-      const url = new URL(route.request().url());
-      const c = url.searchParams.get("cursor");
-      if (c) cursorsReceived.push(c);
+      const cursor = new URL(route.request().url()).searchParams.get("cursor");
+      if (cursor) cursors.push(cursor);
       await route.continue();
     });
-    await loginOk(page);
-    await expect(page.locator('[data-testid="load-more-button"]')).toBeVisible({ timeout: 8000 });
-    await page.locator('[data-testid="load-more-button"]').click();
 
-    // Page 2 thread should appear
-    const page2Id = THREADS_PAGE2[0].id;
-    await expect(page.locator(`[data-testid="thread-row-${page2Id}"]`)).toBeVisible({ timeout: 8000 });
-    // Cursor must have been sent
-    expect(cursorsReceived.length).toBeGreaterThan(0);
-    // Cursor format: last_message_at|source|id
-    expect(cursorsReceived[0]).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    await page.goto("/");
+    await loginOk(page);
+    const button = page.locator('[data-testid="load-more-button"]');
+    await expect(button).toBeVisible({ timeout: 8000 });
+
+    await button.click();
+
+    const finalId = THREADS_PAGE2[THREADS_PAGE2.length - 1].id;
+    await expect(page.locator(`[data-testid="thread-row-${finalId}"]`)).toBeVisible({ timeout: 8000 });
+
+    // The client sent the documented compound cursor, not an invented shape.
+    expect(cursors).toEqual([EXPECTED_CURSOR]);
+
+    // Exact order: next page appended with no duplicate and no skipped row,
+    // including the two threads tied across the page-1 boundary.
+    expect(await rowIds(page)).toEqual(THREADS_ALL.map((t) => `thread-row-${t.id}`));
+
+    // Short final page means no further cursor and no Load more button.
+    await expect(button).not.toBeVisible();
   });
 
-  test("rapid load-more clicks do not produce duplicate rows", async ({ page }) => {
-    // Use two full pages so load-more remains visible after loading extra rows
-    const EXTRA_PAGE = Array.from({ length: 20 }, (_, i) => makeThread(i + 20));
-    let callCount = 0;
-    setScenario("/threads", () => {
-      callCount++;
-      if (callCount === 1) return { status: 200, body: THREADS_PAGE1 };
-      return { status: 200, body: EXTRA_PAGE };
+  test("double-click on load more issues one request and keeps rows unique", async ({ page }) => {
+    const cursors: string[] = [];
+    await page.route(`${FIXTURE_ENDPOINT}/threads*`, async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get("cursor");
+      if (cursor) cursors.push(cursor);
+      await route.continue();
     });
 
     await page.goto("/");
     await loginOk(page);
     await expect(page.locator('[data-testid="load-more-button"]')).toBeVisible({ timeout: 8000 });
 
-    // Single click — wait for page 2 rows to appear
-    await page.locator('[data-testid="load-more-button"]').click();
-    const extraFirstId = EXTRA_PAGE[0].id;
-    await expect(page.locator(`[data-testid="thread-row-${extraFirstId}"]`)).toBeVisible({ timeout: 8000 });
+    await page.locator('[data-testid="load-more-button"]').evaluate((el) => {
+      const button = el as unknown as HTMLElement;
+      button.click();
+      button.click();
+    });
 
-    // Count rows — should not have duplicate testids
-    const rowIds = await page.locator('[data-testid^="thread-row-"]').evaluateAll(
-      (els) => els.map((e) => e.getAttribute("data-testid"))
-    );
-    const unique = new Set(rowIds);
-    expect(unique.size).toBe(rowIds.length);
-    // 20 page1 + 20 extra = 40 unique rows
-    expect(rowIds.length).toBe(40);
+    const finalId = THREADS_PAGE2[THREADS_PAGE2.length - 1].id;
+    await expect(page.locator(`[data-testid="thread-row-${finalId}"]`)).toBeVisible({ timeout: 8000 });
+
+    // In-flight guard: the second click must not issue a duplicate cursor request.
+    expect(cursors).toEqual([EXPECTED_CURSOR]);
+    const ids = await rowIds(page);
+    expect(ids.length).toBe(THREADS_ALL.length);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(THREADS_ALL.map((t) => `thread-row-${t.id}`));
   });
 
-  test("load-more error preserves existing rows with inline error", async ({ page }) => {
-    let loadMoreCalls = 0;
-    setScenario("/threads", () => {
-      loadMoreCalls++;
-      if (loadMoreCalls === 1) return { status: 200, body: THREADS_PAGE1 };
-      return { status: 500, body: {} };
-    });
+  test("load-more failure preserves rows with inline error", async ({ page }) => {
+    setThreadsCursorFailure(500);
 
     await page.goto("/");
     await loginOk(page);
     await expect(page.locator('[data-testid="load-more-button"]')).toBeVisible({ timeout: 8000 });
+
     await page.locator('[data-testid="load-more-button"]').click();
 
-    // Existing rows preserved
-    const firstId = THREADS_PAGE1[0].id;
-    await expect(page.locator(`[data-testid="thread-row-${firstId}"]`)).toBeVisible({ timeout: 8000 });
-    // Inline error for load-more failure
+    // Existing page-1 rows preserved
+    await expect(
+      page.locator(`[data-testid="thread-row-${THREADS_PAGE1[0].id}"]`)
+    ).toBeVisible({ timeout: 5000 });
+    // Inline load-more error, not a full-page error
     await expect(page.locator('[data-testid="load-more-error"]')).toBeVisible({ timeout: 5000 });
-    // Full-page error should NOT appear (rows preserved)
     await expect(page.locator('[data-testid="error-view"]')).not.toBeVisible();
+    expect((await rowIds(page)).length).toBe(THREADS_PAGE1.length);
+  });
+
+  test("fixture enforces the documented cursor contract over HTTP", async ({ request }) => {
+    const headers = { Authorization: `Bearer ${FIXTURE_TOKEN}` };
+    const get = (query: string) => request.get(`${FIXTURE_ENDPOINT}/threads${query}`, { headers });
+
+    // Page 1: limit honoured.
+    const first = await get("?limit=20");
+    expect(first.status()).toBe(200);
+    expect(((await first.json()) as Array<{ id: string }>).map((t) => t.id)).toEqual(
+      THREADS_PAGE1.map((t) => t.id)
+    );
+
+    // Compound cursor: next page, tie-safe.
+    const next = await get(`?limit=20&cursor=${encodeURIComponent(EXPECTED_CURSOR)}`);
+    expect(next.status()).toBe(200);
+    expect(((await next.json()) as Array<{ id: string }>).map((t) => t.id)).toEqual(
+      THREADS_PAGE2.map((t) => t.id)
+    );
+
+    // Bare-timestamp cursor at the tie silently drops the tied thread that opens
+    // page 2 — the shorter page that makes the compound form necessary.
+    const bare = await get(`?limit=20&cursor=${encodeURIComponent(TIE_TIMESTAMP)}`);
+    expect(bare.status()).toBe(200);
+    expect(((await bare.json()) as Array<{ id: string }>).map((t) => t.id)).toEqual([
+      THREADS_PAGE2[1].id,
+    ]);
+
+    // Malformed / wrong-arity / unknown-source / unknown-id cursors are 400s.
+    const rejected = [
+      "not-a-date",
+      "2026-10-01T10:00:00.000Z|gmail",
+      `${TIE_TIMESTAMP}|gmail|${page1Last.id}|extra`,
+      `${TIE_TIMESTAMP}|imap|${page1Last.id}`,
+      `${TIE_TIMESTAMP}|gmail|550e8400-e29b-41d4-a716-0000000000ff`,
+    ];
+    for (const cursor of rejected) {
+      const response = await get(`?cursor=${encodeURIComponent(cursor)}`);
+      expect(response.status(), `cursor ${cursor}`).toBe(400);
+      const body = (await response.json()) as { error?: string };
+      expect(typeof body.error).toBe("string");
+    }
   });
 });
