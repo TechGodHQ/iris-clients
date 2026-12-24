@@ -7,11 +7,13 @@ Expo 57 / expo-router 57 / react-native-web. Displays authenticated threads from
 ## What this is
 
 A read-only threads list that:
-- Authenticates to any Iris instance with a bearer token (in-memory only)
+- Talks to Iris only through the tailnet gateway: same origin `/api` on web, the configured gateway URL on native
+- Holds no Iris token anywhere in the client — the gateway adds the server-side bearer
 - Lists threads with provider, title, unread count, and date
 - Paginates via explicit Load More (cursor-based, tie-safe)
-- Surfaces loading / empty / error / retry / logout states
-- On 401: shows Reconnect prompt in addition to Retry
+- Surfaces loading / empty / error / retry states
+- On 403 (gateway refuses the device): explains the tailnet-account mismatch and offers Retry
+- On 401 (gateway cannot reach Iris): shows a generic "Iris rejected the gateway" error
 
 ## Prerequisites
 
@@ -69,9 +71,12 @@ Then expose it only through `tailscale serve` (do not publish a public port). De
 
 Integration tests: `node --test gateway/test` runs the gateway against a stub Iris without Docker. `docker compose -f gateway/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test` runs the same assertions against the built image; CI runs it on every PR.
 
-## Environment
+## Gateway URL configuration
 
-The static client has no runtime env vars; the gateway above holds its own. The endpoint URL and bearer token are entered in the UI at runtime and held **only in module-level memory** for the tab lifetime. They are never written to localStorage, sessionStorage, cookies, or URL params.
+- **Web:** no configuration. The bundle is served by the gateway, so the client always calls `location.origin + "/api"`.
+- **Native (IRISC-17):** the gateway base URL comes from build-time config — `EXPO_PUBLIC_GATEWAY_URL` or `expo.extra.gatewayUrl` in `app.json` — and can be changed from the in-app settings screen. The chosen URL is validated and stored on the device. No token is entered, stored or sent.
+
+The native settings screen is therefore the only configuration surface: gateway URL only. The web build exposes no configuration or credential UI at all.
 
 ## Endpoint URL policy
 
@@ -86,16 +91,16 @@ The static client has no runtime env vars; the gateway above holds its own. The 
 
 Rationale: `.local` and `.internal` are not proof of a real tailnet. Only actual Tailscale 100.64/10 IPs and `*.ts.net` MagicDNS names are trusted for unencrypted HTTP. All other non-loopback hosts require HTTPS.
 
-## Auth token safety
+## No client-held token
 
-- Token is stored in a module-level JS variable only
-- Token is never logged, included in error messages, or appended to URLs
-- Token is sent only in the `Authorization: Bearer <token>` request header
-- On logout the variable is set to null; in-flight requests are discarded via generation counter
+- The browser and native app never receive, store or send an Iris token.
+- The generated SDK client is constructed with `{ baseUrl }` only; no `token` option and no `Authorization` header.
+- The gateway holds `IRIS_API_TOKEN` server-side and strips any client `Authorization` header before proxying.
+- Browser tests assert that `/api` requests carry no `Authorization` header and that no token value appears in storage or URLs.
 
 ## CORS for local development
 
-When using http://localhost:PORT as the endpoint, ensure your Iris instance has CORS headers permitting `http://localhost:8090` (or your static-serve port). For production use HTTPS with your domain.
+The exported client calls same-origin `/api`, so no cross-origin request (and no CORS preflight) is involved. `npm run test:browser` runs the exported bundle against a loopback gateway-shaped fixture (`tests/browser/gateway-fixture.js`) that serves the static files and answers `/api` on the same origin.
 
 ## SDK
 
@@ -116,7 +121,7 @@ Expo SDK-line major upgrades stay out of scope for this remediation. These findi
 
 Lockfile peer resolution is explicit in `.npmrc` (`legacy-peer-deps=true`) because the initial Expo/Jest peer graph needs it. `expo install --check` and actual browser export/test gates check compatibility; this workaround remains visible rather than a hidden install flag.
 
-Fixture browser tests prove the generated SDK request, bearer header, pagination and UI handling against synthetic loopback HTTP. They do not prove a deployed Iris instance accepts browser origins or credentials. No production inbox was accessed. Live CORS/auth integration and tailnet-only hosting are separate acceptance gates. This PR is manual-review only and is not a deployment/release authorization.
+Fixture browser tests prove same-origin `/api` requests, the absence of a client bearer header, pagination, gateway error handling and the no-token UI against synthetic loopback HTTP. They do not prove a deployed Iris instance or a real `tailscale serve` identity injection. No production inbox was accessed and no token was used. Live integration and tailnet-only hosting remain separate acceptance gates. This PR is manual-review only and is not a deployment/release authorization.
 
 ## Agent context
 

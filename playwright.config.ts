@@ -6,10 +6,8 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   use: {
-    baseURL: "http://localhost:8090",
+    baseURL: "http://127.0.0.1:8090",
     trace: "on-first-retry",
-    // Required for CORS from static page to fixture server on :9999
-    extraHTTPHeaders: {},
   },
   projects: [
     {
@@ -17,10 +15,11 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
     },
   ],
-  // Serve the exported static bundle; no Metro dev server
+  // Serve the exported static bundle and the same-origin /api surface through
+  // the gateway-shaped loopback fixture. No Metro dev server.
   webServer: {
-    command: "npx serve dist --listen 8090 --no-clipboard",
-    url: "http://localhost:8090",
+    command: "node tests/browser/gateway-fixture.js",
+    url: "http://127.0.0.1:8090/health",
     reuseExistingServer: false,
     timeout: 30000,
     stdout: "pipe",
