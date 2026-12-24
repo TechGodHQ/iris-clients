@@ -45,6 +45,11 @@
     "serve": "^14.2.6",
     "typescript": "~6.0.3"
   },
+  "overrides": {
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.19"
+    }
+  },
   "jest": {
     "preset": "jest-expo",
     "testMatch": [

@@ -107,13 +107,12 @@ Pagination cursor format: `last_message_at|source|id` (tie-safe per API contract
 
 ## Audit blockers and acceptance boundary
 
-After the IRISC-7 compatible remediation (`npm audit fix --package-lock-only --omit=dev`, no force, plus the `expo-linking` `~57.0.14` patch bump required by `expo install --check`), the measured `npm audit --package-lock-only --omit=dev` result is **6 findings: 3 high, 3 moderate, 0 critical**. The pre-remediation lockfile at `c5b5ee4` measured 17 findings (1 critical, 7 high, 9 moderate) when this change was made; earlier text in this section recorded an older 25-finding baseline.
+After the IRISC-21 scoped `@expo/fingerprint` `minimatch` override (resolved to `11.0.22` in the lockfile), the measured `npm audit --package-lock-only --omit=dev` result at this change is **3 findings: 3 high, 0 moderate, 0 critical**. The pre-IRISC-21 lockfile measured 6 findings (3 high, 3 moderate); the scoped override removes the advisory-affected `minimatch` 10.2.6 copy from the `@expo/fingerprint` path without changing any other `minimatch` consumer (the eslint/jest/glob@7/serve-handler chains stay on 3.x and `glob`/`@typescript-eslint` keep 11.0.19).
 
-The six remaining findings all require a semver-major dependency change and are deliberately **not** applied here:
-- `expo-router` (high) and its transitive `query-string` (high) / `decode-uri-component` (high) — the only listed fix is `expo-router` 58.1.1, a major upgrade outside the SDK 57 line.
-- `expo`, `@expo/fingerprint`, `minimatch` (moderate) — the only listed fix is downgrading `expo` to 52.0.49, a breaking major change.
+The three remaining findings are one Expo-SDK-line chain and are deliberately **not** applied here:
+- `expo-router` (high) and its transitive `query-string` (high) / `decode-uri-component` (high) — the only listed fix is `expo-router` 58.1.2, a major upgrade outside the SDK 57 line. The `decode-uri-component` advisories (including CVE-2026-118664) remain until that line moves.
 
-These are **not accepted as production-safe**. CI rejects any critical finding and reports the full audit; its green result is a functional gate, not a clean security audit. Major Expo/expo-router work needs its own decision and ticket. Do not blindly apply `npm audit fix --force`: the returned plan includes incompatible major downgrades. Audit counts are the observed result at the commit that introduced this text, not a promise they remain unchanged.
+Expo SDK-line major upgrades stay out of scope for this remediation. These findings are **not accepted as production-safe**. CI rejects any critical finding and reports the full audit; its green result is a functional gate, not a clean security audit. Major Expo/expo-router work needs its own decision and ticket. Do not blindly apply `npm audit fix --force`: the returned plan includes incompatible major downgrades. Audit counts are the observed result at the commit that introduced this text, not a promise they remain unchanged.
 
 Lockfile peer resolution is explicit in `.npmrc` (`legacy-peer-deps=true`) because the initial Expo/Jest peer graph needs it. `expo install --check` and actual browser export/test gates check compatibility; this workaround remains visible rather than a hidden install flag.
 
