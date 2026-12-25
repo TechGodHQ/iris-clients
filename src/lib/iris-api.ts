@@ -102,3 +102,23 @@ export async function fetchMessagePage(
 
   return { messages, nextBefore };
 }
+
+/**
+ * Send one text message to a thread through the generated SDK (IRISC-9).
+ *
+ * Only the documented `thread_id` and `body` parameters are sent; attachments
+ * stay out of scope. The returned opaque Message is validated with the same
+ * guard as the list path so malformed provider output never reaches the UI.
+ */
+export async function sendThreadMessage(
+  threadId: string,
+  body: string
+): Promise<IrisMessage> {
+  const client = makeClient();
+  const raw = await client.sendMessage({ thread_id: threadId, body });
+  try {
+    return refineMessage(raw);
+  } catch {
+    throw new Error("Invalid sent message response");
+  }
+}

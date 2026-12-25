@@ -51,11 +51,19 @@ const CONTENT_TYPES = new Map([
 ]);
 
 let scenario = { status: 200, body: null, malformed: false };
+let sendScenario = null; // {status} when POST /api/messages/<thread_id> must fail
 let requests = [];
+const SENT_MESSAGES = new Map();
+let sendCounter = 0;
+
+const FIXTURE_SENDER_ID = '8b1d4a40-1b0e-4c1e-9c3b-4d2e5f607182';
 
 function resetFixture() {
   scenario = { status: 200, body: null, malformed: false };
+  sendScenario = null;
   requests = [];
+  SENT_MESSAGES.clear();
+  sendCounter = 0;
 }
 
 function sendJson(res, status, payload) {
@@ -75,6 +83,36 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
+}
+
+// Synthetic record returned by POST /api/messages/<thread_id>. Timestamps are
+// fixed after the fixture windows so an appended send is always the newest.
+function makeSentMessage(threadId, body) {
+  sendCounter += 1;
+  const suffix = sendCounter.toString(16).padStart(12, '0');
+  return {
+    id: `9b2c3d4e-5f60-4711-8a9b-${suffix}`,
+    thread_id: threadId,
+    source: 'gmail',
+    source_id: `synthetic-sent-${sendCounter}`,
+    sender: {
+      id: FIXTURE_SENDER_ID,
+      source: 'gmail',
+      provider_instance: 'pilot@example.invalid',
+      source_id: 'pilot@example.invalid',
+      display_name: 'Pilot Example',
+      avatar_url: null,
+      metadata: null,
+    },
+    kind: 'text',
+    body,
+    attachments: [],
+    timestamp: new Date(
+      Date.UTC(2026, 11, 25, 5, 0, 0) + sendCounter * 1000
+    ).toISOString(),
+    is_outbound: true,
+    metadata: null,
+  };
 }
 
 function serveStatic(res, pathname) {
@@ -145,6 +183,19 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === '/__fixture/send-scenario' && req.method === 'POST') {
+    try {
+      const payload = JSON.parse((await readBody(req)) || '{}');
+      sendScenario = Number.isInteger(payload.status)
+        ? { status: payload.status }
+        : null;
+      sendJson(res, 200, { ok: true, sendScenario });
+    } catch {
+      sendJson(res, 400, { error: 'invalid send scenario payload' });
+    }
+    return;
+  }
+
   if (url.pathname === '/__fixture/requests' && req.method === 'GET') {
     sendJson(res, 200, { requests });
     return;
@@ -195,7 +246,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname.startsWith('/api/messages/') && req.method === 'GET') {
+    if (url.pathname.startsWith('/api/messages/')) {
       let threadId;
       try {
         threadId = decodeURIComponent(url.pathname.slice('/api/messages/'.length));
@@ -203,21 +254,60 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: 'bad request' });
         return;
       }
-      const messages = MESSAGES_BY_THREAD.get(threadId);
-      if (!messages) {
+      const baseMessages = MESSAGES_BY_THREAD.get(threadId);
+      if (!baseMessages) {
         sendJson(res, 404, { error: 'unknown thread' });
         return;
       }
-      const result = pageMessages(
-        messages,
-        url.searchParams.get('before'),
-        url.searchParams.get('limit')
-      );
-      if (result.status === 400) {
-        sendJson(res, 400, { error: result.error });
+
+      if (req.method === 'GET') {
+        const sent = SENT_MESSAGES.get(threadId) || [];
+        const result = pageMessages(
+          [...baseMessages, ...sent],
+          url.searchParams.get('before'),
+          url.searchParams.get('limit')
+        );
+        if (result.status === 400) {
+          sendJson(res, 400, { error: result.error });
+          return;
+        }
+        sendJson(res, 200, result.messages);
         return;
       }
-      sendJson(res, 200, result.messages);
+
+      if (req.method === 'POST') {
+        const rawBody = await readBody(req);
+        // Keep the request log free of credentials while exposing the text body
+        // for assertions (message text is synthetic test data).
+        requests[requests.length - 1].body = rawBody;
+        if (sendScenario) {
+          sendJson(res, sendScenario.status, { error: 'fixture send scenario' });
+          return;
+        }
+        let payload;
+        try {
+          payload = JSON.parse(rawBody || '{}');
+        } catch {
+          sendJson(res, 400, { error: 'invalid json' });
+          return;
+        }
+        if (typeof payload.body !== 'string' || payload.body.trim().length === 0) {
+          sendJson(res, 400, { error: 'body is required' });
+          return;
+        }
+        if (payload.provider !== undefined || payload.attachments !== undefined) {
+          sendJson(res, 400, { error: 'text-only fixture' });
+          return;
+        }
+        const sent = makeSentMessage(threadId, payload.body);
+        const list = SENT_MESSAGES.get(threadId) || [];
+        list.push(sent);
+        SENT_MESSAGES.set(threadId, list);
+        sendJson(res, 200, sent);
+        return;
+      }
+
+      sendJson(res, 405, { error: 'method not allowed' });
       return;
     }
 

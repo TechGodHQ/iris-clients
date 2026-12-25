@@ -11,6 +11,7 @@
 import { useState, useCallback, useRef } from "react";
 import {
   fetchMessagePage,
+  sendThreadMessage,
   ApiError,
   type MessagePage,
 } from "../lib/iris-api";
@@ -33,6 +34,7 @@ export type MessagesState =
 
 export const GENERIC_MESSAGES_ERROR = "Failed to load messages";
 export const GENERIC_EARLIER_ERROR = "Failed to load earlier messages";
+export const GENERIC_SEND_ERROR = "Failed to send message";
 
 export function describeMessageError(err: unknown): string {
   if (err instanceof ApiError) {
@@ -50,6 +52,16 @@ export function describeEarlierError(err: unknown): string {
   return GENERIC_EARLIER_ERROR;
 }
 
+export function describeSendError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 403) return DEVICE_NOT_ALLOWED_MESSAGE;
+    if (err.status === 401) return GATEWAY_REJECTED_MESSAGE;
+  }
+  return GENERIC_SEND_ERROR;
+}
+
+export type SendStatus = "idle" | "sending";
+
 function timestampMs(message: IrisMessage): number {
   return new Date(message.timestamp).getTime();
 }
@@ -65,10 +77,14 @@ function sortMessages(messages: IrisMessage[]): IrisMessage[] {
 
 export function useMessages(threadId: string) {
   const [state, setState] = useState<MessagesState>({ status: "idle" });
+  const [sendStatus, setSendStatus] = useState<SendStatus>("idle");
+  const [sendError, setSendError] = useState<string | null>(null);
   // Generation counter: incremented on each load/reset so stale callbacks ignore results.
   const genRef = useRef(0);
   // In-flight guard: true while any fetch is running.
   const inflightRef = useRef(false);
+  // Separate in-flight guard for sends; a double tap must issue one request.
+  const sendInflightRef = useRef(false);
 
   const load = useCallback(async () => {
     if (!threadId) return;
@@ -136,8 +152,59 @@ export function useMessages(threadId: string) {
   const reset = useCallback(() => {
     genRef.current++; // invalidate any in-flight response
     inflightRef.current = false;
+    sendInflightRef.current = false;
+    setSendStatus("idle");
+    setSendError(null);
     setState({ status: "idle" });
   }, []);
 
-  return { state, load, loadEarlier, reset };
+  /**
+   * Send one text message to the open thread.
+   *
+   * Returns true only when the provider accepted it and the refined message is
+   * in the visible window; false leaves the caller's draft intact for retry.
+   * A send failure never replaces the loaded window with a full-page error.
+   */
+  const send = useCallback(
+    async (body: string): Promise<boolean> => {
+      if (!threadId) return false;
+      if (sendInflightRef.current) return false;
+      sendInflightRef.current = true;
+      const gen = genRef.current;
+      setSendStatus("sending");
+      setSendError(null);
+      try {
+        const sent = await sendThreadMessage(threadId, body);
+        if (genRef.current !== gen) return false;
+        setState((prev) => {
+          if (prev.status !== "loaded") return prev;
+          const seen = new Set(prev.messages.map((m) => m.id));
+          if (seen.has(sent.id)) return prev;
+          return {
+            ...prev,
+            messages: sortMessages([...prev.messages, sent]),
+          };
+        });
+        return true;
+      } catch (err) {
+        if (genRef.current !== gen) return false;
+        setSendError(describeSendError(err));
+        return false;
+      } finally {
+        sendInflightRef.current = false;
+        setSendStatus("idle");
+      }
+    },
+    [threadId]
+  );
+
+  return {
+    state,
+    load,
+    loadEarlier,
+    send,
+    sendStatus,
+    sendError,
+    reset,
+  };
 }

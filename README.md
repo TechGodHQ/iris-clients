@@ -2,17 +2,18 @@
 
 Browser-first Iris messaging client — COD-517 pilot.
 
-Expo 57 / expo-router 57 / react-native-web. Displays authenticated threads from an Iris instance and opens a thread to read its messages (IRISC-14). Sending, live updates and contacts remain separate tickets.
+Expo 57 / expo-router 57 / react-native-web. Displays authenticated threads from an Iris instance, opens a thread to read its messages (IRISC-14) and sends text messages from the thread view (IRISC-9). Live updates and contacts remain separate tickets.
 
 ## What this is
 
-A read-only threads list plus thread view that:
+A threads list plus thread view that:
 - Talks to Iris only through the tailnet gateway: same origin `/api` on web, the configured gateway URL on native
 - Holds no Iris token anywhere in the client — the gateway adds the server-side bearer
 - Lists threads with provider, title, unread count, and date
 - Paginates via explicit Load More (cursor-based, tie-safe)
 - Opens a thread from a pressable row at `/threads/[id]` and shows its messages oldest-to-newest
 - Loads earlier messages through Iris's exclusive `before` timestamp cursor, preserving the visible window on failure
+- Sends text messages from the thread view's compose box (sending progress, success append, failure keeps the typed text for retry; text only, no attachments)
 - Surfaces loading / empty / error / retry states on both screens
 - On 403 (gateway refuses the device): explains the tailnet-account mismatch and offers Retry
 - On 401 (gateway cannot reach Iris): shows a generic "Iris rejected the gateway" error

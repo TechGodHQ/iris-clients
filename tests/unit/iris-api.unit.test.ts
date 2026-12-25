@@ -7,6 +7,7 @@
 import {
   fetchMessagePage,
   fetchThreadPage,
+  sendThreadMessage,
   MESSAGE_PAGE_SIZE,
   PAGE_SIZE,
 } from "../../src/lib/iris-api";
@@ -22,9 +23,11 @@ import {
 
 const mockListThreads = jest.fn();
 const mockListMessages = jest.fn();
+const mockSendMessage = jest.fn();
 const mockIrisClient = jest.fn().mockImplementation(() => ({
   listThreads: mockListThreads,
   listMessages: mockListMessages,
+  sendMessage: mockSendMessage,
 }));
 
 jest.mock("@techgod/iris-client", () => ({
@@ -343,6 +346,107 @@ describe("fetchMessagePage", () => {
     );
     await expect(fetchMessagePage(THREAD_UUID)).rejects.toMatchObject({
       status: 403,
+    });
+  });
+});
+
+/**
+ * IRISC-9: sending uses the pinned SDK's sendMessage with thread_id + body and
+ * validates the returned Message before it can reach the UI.
+ */
+describe("sendThreadMessage", () => {
+  const THREAD_UUID = "550e8400-e29b-41d4-a716-446655440000";
+  const SENDER_UUID = "8b1d4a40-1b0e-4c1e-9c3b-4d2e5f607182";
+
+  const sentRecord = (body: string) => ({
+    id: "7c9e6679-7425-40de-944b-0000000000aa",
+    thread_id: THREAD_UUID,
+    source: "gmail",
+    source_id: "synthetic-sent-1",
+    sender: {
+      id: SENDER_UUID,
+      source: "gmail",
+      provider_instance: "pilot@example.invalid",
+      source_id: "pilot@example.invalid",
+      display_name: "Pilot Example",
+      avatar_url: null,
+      metadata: null,
+    },
+    kind: "text",
+    body,
+    attachments: [],
+    timestamp: "2026-12-25T05:00:01.000Z",
+    is_outbound: true,
+    metadata: null,
+  });
+
+  beforeEach(() => {
+    setGatewayUrlOverride(GATEWAY);
+    mockSendMessage.mockReset();
+    mockIrisClient.mockClear();
+  });
+  afterEach(() => setGatewayUrlOverride(null));
+
+  it("throws when no gateway is configured", async () => {
+    setGatewayUrlOverride(null);
+    process.env.EXPO_PUBLIC_GATEWAY_URL = "";
+    await expect(sendThreadMessage(THREAD_UUID, "hello")).rejects.toThrow(
+      "Gateway URL is not configured"
+    );
+  });
+
+  it("builds the SDK client with the gateway /api base and no token", async () => {
+    mockSendMessage.mockResolvedValue(sentRecord("hello"));
+    await sendThreadMessage(THREAD_UUID, "hello");
+    expect(mockIrisClient).toHaveBeenCalledTimes(1);
+    const options = mockIrisClient.mock.calls[0][0] as Record<string, unknown>;
+    expect(options).toEqual({ baseUrl: API_BASE });
+    expect("token" in options).toBe(false);
+  });
+
+  it("calls sendMessage with exactly thread_id and body", async () => {
+    mockSendMessage.mockResolvedValue(sentRecord("hello"));
+    await sendThreadMessage(THREAD_UUID, "hello");
+    expect(mockSendMessage).toHaveBeenCalledWith({
+      thread_id: THREAD_UUID,
+      body: "hello",
+    });
+  });
+
+  it("returns the refined sent message", async () => {
+    mockSendMessage.mockResolvedValue(sentRecord("hello there"));
+    const sent = await sendThreadMessage(THREAD_UUID, "hello there");
+    expect(sent.id).toBe(sentRecord("hello there").id);
+    expect(sent.threadId).toBe(THREAD_UUID);
+    expect(sent.body).toBe("hello there");
+    expect(sent.senderName).toBe("Pilot Example");
+    expect(sent.isOutbound).toBe(true);
+  });
+
+  it("rejects a malformed sent record with a generic error", async () => {
+    const bad = { ...sentRecord("hello") } as Record<string, unknown>;
+    delete bad.timestamp;
+    mockSendMessage.mockResolvedValue(bad);
+    await expect(sendThreadMessage(THREAD_UUID, "hello")).rejects.toThrow(
+      "Invalid sent message response"
+    );
+  });
+
+  it("propagates ApiError 403 from sendMessage for the hook mapping", async () => {
+    const { ApiError } = jest.requireMock("@techgod/iris-client");
+    mockSendMessage.mockRejectedValue(
+      new ApiError(403, { error: "forbidden" })
+    );
+    await expect(sendThreadMessage(THREAD_UUID, "hello")).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+  it("propagates a provider 500 as ApiError", async () => {
+    const { ApiError } = jest.requireMock("@techgod/iris-client");
+    mockSendMessage.mockRejectedValue(new ApiError(500, { error: "boom" }));
+    await expect(sendThreadMessage(THREAD_UUID, "hello")).rejects.toMatchObject({
+      status: 500,
     });
   });
 });
