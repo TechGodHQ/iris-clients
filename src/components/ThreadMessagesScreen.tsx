@@ -15,8 +15,10 @@ import {
   StyleSheet,
   ActivityIndicator,
   SafeAreaView,
+  TextInput,
 } from "react-native";
 import { useMessages } from "../hooks/useMessages";
+import { MESSAGE_PAGE_SIZE } from "../lib/iris-api";
 import type { IrisMessage } from "../types/message";
 
 interface Props {
@@ -70,7 +72,11 @@ export default function ThreadMessagesScreen({
   threadTitle,
   onBack,
 }: Props) {
-  const { state, load, loadEarlier } = useMessages(threadId);
+  const { state, load, loadEarlier, send, sendStatus, sendError } =
+    useMessages(threadId);
+  const [draft, setDraft] = React.useState("");
+  const sending = sendStatus === "sending";
+  const canSend = !sending && draft.trim().length > 0;
 
   React.useEffect(() => {
     load();
@@ -85,6 +91,14 @@ export default function ThreadMessagesScreen({
       loadEarlier();
     }
   }, [state, loadEarlier]);
+
+  const handleSend = React.useCallback(async () => {
+    const body = draft.trim();
+    if (!body || sending) return;
+    const ok = await send(body);
+    // Failure keeps the typed text so the user can retry; success clears it.
+    if (ok) setDraft("");
+  }, [draft, sending, send]);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -153,6 +167,8 @@ export default function ThreadMessagesScreen({
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => <MessageRow message={item} />}
           testID="messages-list"
+          style={styles.list}
+          initialNumToRender={MESSAGE_PAGE_SIZE}
           ListHeaderComponent={
             <>
               {state.loadEarlierError && (
@@ -177,6 +193,53 @@ export default function ThreadMessagesScreen({
             </>
           }
         />
+      )}
+
+      {/* Compose — text only; the window stays visible on failure. */}
+      {state.status === "loaded" && (
+        <View style={styles.composeBar} testID="compose-bar">
+          {sendError && (
+            <Text
+              style={styles.sendErrorText}
+              testID="send-error"
+              accessibilityRole="alert"
+            >
+              {sendError}
+            </Text>
+          )}
+          <View style={styles.composeRow}>
+            <TextInput
+              style={styles.composeInput}
+              value={draft}
+              onChangeText={setDraft}
+              placeholder="Write a message…"
+              placeholderTextColor="#64748b"
+              multiline
+              editable={!sending}
+              testID="compose-input"
+              accessibilityLabel="Message text"
+            />
+            <TouchableOpacity
+              style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}
+              onPress={handleSend}
+              disabled={!canSend}
+              testID="send-button"
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
+              accessibilityState={{ disabled: !canSend, busy: sending }}
+            >
+              {sending ? (
+                <ActivityIndicator
+                  size="small"
+                  color="#fff"
+                  testID="send-progress"
+                />
+              ) : (
+                <Text style={styles.sendText}>Send</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
       )}
     </SafeAreaView>
   );
@@ -301,5 +364,55 @@ const styles = StyleSheet.create({
     color: "#6366f1",
     fontWeight: "600",
     fontSize: 14,
+  },
+  list: {
+    flex: 1,
+  },
+  composeBar: {
+    borderTopWidth: 1,
+    borderTopColor: "#1e293b",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: "#0f172a",
+  },
+  composeRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+  },
+  composeInput: {
+    flex: 1,
+    minHeight: 40,
+    maxHeight: 120,
+    backgroundColor: "#1e293b",
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#334155",
+    color: "#f8fafc",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 15,
+    marginRight: 8,
+  },
+  sendBtn: {
+    backgroundColor: "#6366f1",
+    borderRadius: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    minWidth: 72,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sendBtnDisabled: {
+    opacity: 0.5,
+  },
+  sendText: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 14,
+  },
+  sendErrorText: {
+    color: "#f87171",
+    fontSize: 13,
+    marginBottom: 8,
   },
 });

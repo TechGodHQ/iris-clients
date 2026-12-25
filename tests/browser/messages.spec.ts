@@ -21,6 +21,8 @@ interface RecordedRequest {
   authorized: boolean;
   hasAuthorization: boolean;
   hasTailscaleLogin: boolean;
+  /** Raw text body recorded for POST /api/messages/<thread_id>. */
+  body?: string;
 }
 
 async function resetFixture(request: APIRequestContext) {
@@ -147,5 +149,85 @@ test.describe("Thread view", () => {
     await expect(page.locator('[data-testid="threads-list"]')).toBeVisible({
       timeout: 10000,
     });
+  });
+
+  test("sends a text message and sees it in the thread", async ({ page, request }) => {
+    await gotoAllowed(page);
+    await expect(page.locator('[data-testid="threads-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+
+    const thread = THREADS_ALL[0];
+    await page.locator(`[data-testid="thread-row-${thread.id}"]`).click();
+    await expect(page.locator('[data-testid="messages-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+
+    const compose = page.locator('[data-testid="compose-input"]');
+    await compose.fill("Reply from the thread view");
+    await page.locator('[data-testid="send-button"]').click();
+
+    // The sent message is appended to the visible thread and the box clears.
+    const messages = page.locator('[data-testid="messages-list"]');
+    await expect(
+      messages.getByText("Reply from the thread view", { exact: true })
+    ).toBeVisible({ timeout: 10000 });
+    await expect(compose).toHaveValue("");
+
+    // The SDK POSTed once to the gateway's messages route with the text body
+    // and no Authorization header.
+    const calls = await recordedRequests(request);
+    const posts = calls.filter(
+      (call) =>
+        call.method === "POST" &&
+        new URL(call.url, BASE).pathname === `/api/messages/${thread.id}`
+    );
+    expect(posts).toHaveLength(1);
+    expect(posts[0].hasAuthorization).toBe(false);
+    expect(JSON.parse(posts[0].body as string)).toEqual({
+      body: "Reply from the thread view",
+    });
+  });
+
+  test("a failed send keeps the typed text for retry", async ({ page, request }) => {
+    await gotoAllowed(page);
+    await expect(page.locator('[data-testid="threads-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+
+    const thread = THREADS_ALL[0];
+    await page.locator(`[data-testid="thread-row-${thread.id}"]`).click();
+    await expect(page.locator('[data-testid="messages-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+
+    await request.post(`${BASE}/__fixture/send-scenario`, {
+      data: { status: 500 },
+    });
+
+    const compose = page.locator('[data-testid="compose-input"]');
+    await compose.fill("Please retry this");
+    await page.locator('[data-testid="send-button"]').click();
+
+    await expect(page.locator('[data-testid="send-error"]')).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(compose).toHaveValue("Please retry this");
+    await expect(
+      page
+        .locator('[data-testid="messages-list"]')
+        .getByText("Please retry this", { exact: true })
+    ).toHaveCount(0);
+
+    // Clear the fixture failure; the preserved draft sends on retry.
+    await request.post(`${BASE}/__fixture/send-scenario`, { data: {} });
+    await page.locator('[data-testid="send-button"]').click();
+
+    await expect(
+      page
+        .locator('[data-testid="messages-list"]')
+        .getByText("Please retry this", { exact: true })
+    ).toBeVisible({ timeout: 10000 });
+    await expect(compose).toHaveValue("");
   });
 });

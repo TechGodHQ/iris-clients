@@ -10,8 +10,12 @@ import {
   useMessages,
   GENERIC_MESSAGES_ERROR,
   GENERIC_EARLIER_ERROR,
+  GENERIC_SEND_ERROR,
 } from "../../src/hooks/useMessages";
-import { fetchMessagePage } from "../../src/lib/iris-api";
+import {
+  fetchMessagePage,
+  sendThreadMessage,
+} from "../../src/lib/iris-api";
 import type { MessagePage } from "../../src/lib/iris-api";
 import type { IrisMessage } from "../../src/types/message";
 
@@ -24,11 +28,13 @@ jest.mock("../../src/lib/iris-api", () => {
       this.status = status;
     }
   }
-  return { fetchMessagePage: jest.fn(), ApiError };
+  return { fetchMessagePage: jest.fn(), sendThreadMessage: jest.fn(), ApiError };
 });
 
 const mockFetchMessagePage =
   fetchMessagePage as jest.MockedFunction<typeof fetchMessagePage>;
+const mockSendThreadMessage =
+  sendThreadMessage as jest.MockedFunction<typeof sendThreadMessage>;
 
 const THREAD_ID = "550e8400-e29b-41d4-a716-446655440000";
 
@@ -59,6 +65,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   mockFetchMessagePage.mockReset();
+  mockSendThreadMessage.mockReset();
 });
 
 describe("useMessages", () => {
@@ -233,5 +240,179 @@ describe("useMessages", () => {
 
     // The resolved stale window must not replace the reset state.
     expect(result.current.state).toEqual({ status: "idle" });
+  });
+
+  describe("send (IRISC-9)", () => {
+    const makeSentMessage = (i: number): IrisMessage => ({
+      id: `9b2c3d4e-5f60-4711-8a9b-${String(i).padStart(12, "0")}`,
+      threadId: THREAD_ID,
+      source: "gmail",
+      senderName: "Pilot Example",
+      senderSourceId: "pilot@example.invalid",
+      body: `Sent ${i}`,
+      timestamp: new Date(
+        Date.UTC(2026, 11, 25, 5, 0, 0) + i * 1000
+      ).toISOString(),
+      isOutbound: true,
+      kind: "text",
+    });
+
+    async function loadWindow(result: { current: ReturnType<typeof useMessages> }) {
+      mockFetchMessagePage.mockResolvedValueOnce({
+        messages: LATEST_WINDOW,
+        nextBefore: "cursor",
+      });
+      await act(async () => {
+        await result.current.load();
+      });
+      expect(result.current.state.status).toBe("loaded");
+    }
+
+    it("sends text and appends the returned message oldest-first", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      const sent = makeSentMessage(30);
+      mockSendThreadMessage.mockResolvedValueOnce(sent);
+
+      let ok = false;
+      await act(async () => {
+        ok = await result.current.send("A new message");
+      });
+
+      expect(ok).toBe(true);
+      expect(mockSendThreadMessage).toHaveBeenCalledWith(
+        THREAD_ID,
+        "A new message"
+      );
+      expect(result.current.sendStatus).toBe("idle");
+      expect(result.current.sendError).toBeNull();
+      if (result.current.state.status !== "loaded") throw new Error("not loaded");
+      expect(result.current.state.messages.map((m) => m.id)).toEqual([
+        ...LATEST_WINDOW.map((m) => m.id),
+        sent.id,
+      ]);
+      expect(result.current.state.messages[LATEST_WINDOW.length].body).toBe(
+        "Sent 30"
+      );
+    });
+
+    it("keeps the visible window and reports a generic error on failure", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      mockSendThreadMessage.mockRejectedValueOnce(new Error("fixture detail"));
+
+      let ok = true;
+      await act(async () => {
+        ok = await result.current.send("will fail");
+      });
+
+      expect(ok).toBe(false);
+      expect(result.current.sendStatus).toBe("idle");
+      expect(result.current.sendError).toBe(GENERIC_SEND_ERROR);
+      if (result.current.state.status !== "loaded") throw new Error("not loaded");
+      expect(result.current.state.messages).toEqual(LATEST_WINDOW);
+    });
+
+    it("allows retry after a failure and clears the error on success", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      mockSendThreadMessage
+        .mockRejectedValueOnce(new Error("fixture detail"))
+        .mockResolvedValueOnce(makeSentMessage(31));
+
+      let first = true;
+      await act(async () => {
+        first = await result.current.send("retry me");
+      });
+      expect(first).toBe(false);
+      expect(result.current.sendError).toBe(GENERIC_SEND_ERROR);
+
+      let second = false;
+      await act(async () => {
+        second = await result.current.send("retry me");
+      });
+      expect(second).toBe(true);
+      expect(result.current.sendError).toBeNull();
+      if (result.current.state.status !== "loaded") throw new Error("not loaded");
+      expect(result.current.state.messages.map((m) => m.body)).toEqual([
+        ...LATEST_WINDOW.map((m) => m.body),
+        "Sent 31",
+      ]);
+    });
+
+    it("ignores a second send while one is in flight", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      const pending = deferred<IrisMessage>();
+      mockSendThreadMessage.mockReturnValueOnce(pending.promise);
+
+      let first!: Promise<boolean>;
+      let second = true;
+      act(() => {
+        first = result.current.send("first");
+        void result.current.send("second").then((value) => {
+          second = value;
+        });
+      });
+
+      expect(mockSendThreadMessage).toHaveBeenCalledTimes(1);
+      expect(result.current.sendStatus).toBe("sending");
+
+      await act(async () => {
+        pending.resolve(makeSentMessage(32));
+        await first;
+      });
+
+      expect(second).toBe(false);
+      expect(result.current.sendStatus).toBe("idle");
+      if (result.current.state.status !== "loaded") throw new Error("not loaded");
+      expect(result.current.state.messages.map((m) => m.body)).toContain(
+        "Sent 32"
+      );
+    });
+
+    it("maps a 403 send failure to the device-not-allowed message", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      const { ApiError: MockApiError } = jest.requireMock(
+        "../../src/lib/iris-api"
+      ) as { ApiError: new (status: number) => Error };
+      mockSendThreadMessage.mockRejectedValueOnce(new MockApiError(403));
+
+      await act(async () => {
+        await result.current.send("blocked");
+      });
+
+      expect(result.current.sendError).toContain("isn't allowed");
+      expect(result.current.sendError).toContain("tailnet");
+    });
+
+    it("appends the first message to an empty thread", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      mockFetchMessagePage.mockResolvedValueOnce({
+        messages: [],
+        nextBefore: null,
+      });
+      await act(async () => {
+        await result.current.load();
+      });
+
+      mockSendThreadMessage.mockResolvedValueOnce(makeSentMessage(33));
+      await act(async () => {
+        await result.current.send("first message");
+      });
+
+      if (result.current.state.status !== "loaded") throw new Error("not loaded");
+      expect(result.current.state.messages.map((m) => m.body)).toEqual([
+        "Sent 33",
+      ]);
+      expect(result.current.sendStatus).toBe("idle");
+      expect(result.current.sendError).toBeNull();
+    });
   });
 });
