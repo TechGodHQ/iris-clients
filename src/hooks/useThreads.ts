@@ -44,6 +44,29 @@ export function describeLoadMoreError(err: unknown): string {
   return GENERIC_LOAD_MORE_ERROR;
 }
 
+/**
+ * Apply one buffered live event to a freshly fetched page-1 snapshot (IRISC-10).
+ *
+ * The snapshot can predate an event that already arrived on the stream. Apply
+ * the event only when the fetched row is older than the event timestamp; when
+ * the row is at or beyond it the snapshot already accounts for that message
+ * (or a later one), so re-applying would double count the unread badge.
+ */
+function applyLiveEventToSnapshot(
+  threads: IrisThread[],
+  message: IrisMessage
+): IrisThread[] {
+  const row = threads.find((thread) => thread.id === message.threadId);
+  if (!row) return threads;
+  if (
+    new Date(message.timestamp).getTime() <=
+    new Date(row.last_message_at).getTime()
+  ) {
+    return threads;
+  }
+  return applyMessageToThreadList(threads, message) ?? threads;
+}
+
 export function useThreads() {
   const [state, setState] = useState<ThreadsState>({ status: "idle" });
   // Generation counter: incremented on reset so stale callbacks ignore results
@@ -67,6 +90,12 @@ export function useThreads() {
   // A page-1 refresh owed because an unknown-thread event, the expired-cursor
   // reload or a manual Refresh arrived while another fetch was in flight.
   const pendingRefreshRef = useRef(false);
+  // True while a page-1 refresh owns the in-flight slot. Known-thread events
+  // that arrive meanwhile are buffered and applied to the fetched snapshot
+  // before it replaces the visible list.
+  const refreshInFlightRef = useRef(false);
+  // Known-thread events buffered while a page-1 refresh is owed or in flight.
+  const refreshBufferRef = useRef<IrisMessage[]>([]);
   // Refresh implementation referenced from fetch finalizers, which are
   // declared before it.
   const performRefreshRef = useRef<() => Promise<void>>(async () => undefined);
@@ -109,6 +138,7 @@ export function useThreads() {
       return;
     }
     inflightRef.current = true;
+    refreshInFlightRef.current = true;
     const gen = ++genRef.current;
     // Events queued before this fetch starts are covered by its snapshot if it
     // lands. Events arriving while it is in flight are left queued: their own
@@ -119,9 +149,21 @@ export function useThreads() {
       const page: ThreadPage = await fetchThreadPage();
       if (genRef.current !== gen) return;
       for (const id of covering) rememberEvent(id);
+      // Known-thread events buffered while this refresh was owed or in flight
+      // are applied to the fetched snapshot before it replaces the list: the
+      // snapshot can predate an event that already arrived on the stream, and
+      // an overwritten update is not repaired by a replay (its id is
+      // remembered only once the event has actually been applied).
+      let threads = page.threads;
+      const buffered = refreshBufferRef.current;
+      refreshBufferRef.current = [];
+      for (const event of buffered) {
+        rememberEvent(event.id);
+        threads = applyLiveEventToSnapshot(threads, event);
+      }
       setState({
         status: "loaded",
-        threads: page.threads,
+        threads,
         nextCursor: page.nextCursor,
         loadMoreError: null,
       });
@@ -132,10 +174,26 @@ export function useThreads() {
         pendingEventIdsRef.current = [
           ...new Set([...covering, ...pendingEventIdsRef.current]),
         ].slice(-500);
+        // A failed refresh must not swallow buffered live updates: apply them
+        // to the visible list and remember them so a replay is a no-op.
+        const buffered = refreshBufferRef.current;
+        refreshBufferRef.current = [];
+        if (buffered.length > 0) {
+          setState((prev) => {
+            if (prev.status !== "loaded") return prev;
+            let threads = prev.threads;
+            for (const event of buffered) {
+              threads = applyMessageToThreadList(threads, event) ?? threads;
+            }
+            return { ...prev, threads };
+          });
+          for (const event of buffered) rememberEvent(event.id);
+        }
       }
     } finally {
       if (genRef.current === gen) {
         inflightRef.current = false;
+        refreshInFlightRef.current = false;
         drainPendingRefresh();
       }
     }
@@ -232,6 +290,8 @@ export function useThreads() {
     genRef.current++; // invalidate any in-flight
     inflightRef.current = false;
     pendingRefreshRef.current = false;
+    refreshInFlightRef.current = false;
+    refreshBufferRef.current = [];
     pendingEventIdsRef.current = [];
     setState({ status: "idle" });
   }, []);
@@ -265,6 +325,18 @@ export function useThreads() {
         queueUnknownEvent(message.id);
         pendingRefreshRef.current = true;
         drainPendingRefresh();
+        return;
+      }
+      // A page-1 refresh that is owed or in flight replaces the list with a
+      // snapshot that may predate this event. Park known-thread events for
+      // that snapshot instead of applying and remembering them where the
+      // refresh would erase the update.
+      if (refreshInFlightRef.current || pendingRefreshRef.current) {
+        if (seenEventIdsRef.current.includes(message.id)) return;
+        const buffered = refreshBufferRef.current;
+        if (buffered.some((event) => event.id === message.id)) return;
+        buffered.push(message);
+        if (buffered.length > 500) buffered.shift();
         return;
       }
       if (!rememberEvent(message.id)) return;

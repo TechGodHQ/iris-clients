@@ -434,4 +434,131 @@ describe("useThreads live events (IRISC-10)", () => {
       THREAD_A,
     ]);
   });
+
+  it("keeps a known-thread live event out of an in-flight page-1 refresh snapshot", async () => {
+    const { result } = renderHook(() => useThreads());
+    await loadPage(result, [
+      thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+      thread(THREAD_B, "2026-12-25T05:00:00.000Z"),
+    ]);
+
+    const pending = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(pending.promise);
+    let refreshPromise!: Promise<void>;
+    act(() => {
+      refreshPromise = result.current.refresh();
+    });
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      // Arrives while the page-1 fetch is pending: the (stale) snapshot that
+      // lands next must not erase the newer timestamp or unread badge.
+      result.current.applyMessage(
+        message(THREAD_A, "2026-12-25T06:10:00.000Z", "msg-a-live-refresh")
+      );
+    });
+
+    await act(async () => {
+      pending.resolve({
+        threads: [
+          thread(THREAD_C, "2026-12-25T06:05:00.000Z"),
+          thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+          thread(THREAD_B, "2026-12-25T05:00:00.000Z"),
+        ],
+        nextCursor: null,
+      });
+      await refreshPromise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads.map((t) => t.id)).toEqual([
+      THREAD_A,
+      THREAD_C,
+      THREAD_B,
+    ]);
+    expect(result.current.state.threads[0]).toMatchObject({
+      id: THREAD_A,
+      unread_count: 1,
+      last_message_at: "2026-12-25T06:10:00.000Z",
+    });
+
+    // The buffered event was marked seen only after it was applied: a replay
+    // neither re-increments the badge nor starts another fetch.
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_A, "2026-12-25T06:10:00.000Z", "msg-a-live-refresh")
+      );
+    });
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads[0].unread_count).toBe(1);
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a known-thread event that lands while a page-1 refresh is queued", async () => {
+    const { result } = renderHook(() => useThreads());
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [thread(THREAD_A, "2026-12-25T06:00:00.000Z")],
+      nextCursor: "cursor-2",
+    });
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const page2 = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(page2.promise);
+    let loadMorePromise!: Promise<void>;
+    act(() => {
+      loadMorePromise = result.current.loadMore("cursor-2");
+    });
+
+    // A manual refresh is queued behind the page-2 fetch, then a known-thread
+    // event arrives during the queued window.
+    let refreshPromise!: Promise<void>;
+    act(() => {
+      refreshPromise = result.current.refresh();
+    });
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_A, "2026-12-25T06:10:00.000Z", "msg-a-queued")
+      );
+    });
+
+    const refreshed = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(refreshed.promise);
+    await act(async () => {
+      page2.resolve({
+        threads: [thread(THREAD_B, "2026-12-25T05:00:00.000Z")],
+        nextCursor: null,
+      });
+      await loadMorePromise;
+    });
+    await act(async () => {
+      await refreshPromise;
+    });
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      refreshed.resolve({
+        threads: [
+          thread(THREAD_C, "2026-12-25T06:05:00.000Z"),
+          thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+        ],
+        nextCursor: null,
+      });
+      await refreshed.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads.map((t) => t.id)).toEqual([
+      THREAD_A,
+      THREAD_C,
+    ]);
+    expect(result.current.state.threads[0]).toMatchObject({
+      id: THREAD_A,
+      unread_count: 1,
+      last_message_at: "2026-12-25T06:10:00.000Z",
+    });
+  });
 });

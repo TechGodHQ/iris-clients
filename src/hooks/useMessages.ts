@@ -91,6 +91,13 @@ export function useMessages(threadId: string) {
   // A full reload owed because onReload (expired cursor / dropped buffer)
   // arrived while an earlier-page fetch was in flight.
   const pendingReloadRef = useRef(false);
+  // True while a full reload owns the in-flight slot. Live messages that
+  // arrive meanwhile are buffered and merged into the reloaded window: the
+  // retained SSE cursor has already advanced past them, so the snapshot is
+  // the only other chance to keep them.
+  const reloadInFlightRef = useRef(false);
+  // Live messages buffered while a full reload is owed or in flight.
+  const liveBufferRef = useRef<IrisMessage[]>([]);
   // The reload implementation is referenced from fetch finalizers, which are
   // declared before it.
   const loadRef = useRef<() => Promise<void>>(async () => undefined);
@@ -116,24 +123,36 @@ export function useMessages(threadId: string) {
     }
     inflightRef.current = true;
     inflightKindRef.current = "load";
+    reloadInFlightRef.current = true;
     const gen = ++genRef.current;
     setState({ status: "loading" });
     try {
       const page: MessagePage = await fetchMessagePage(threadId);
       if (genRef.current !== gen) return; // stale — reset or another load happened
+      // Live messages that arrived while this reload was owed or in flight are
+      // merged into the reloaded window: the snapshot can predate them and the
+      // retained SSE cursor will not replay them.
+      let messages = page.messages;
+      const buffered = liveBufferRef.current;
+      liveBufferRef.current = [];
+      for (const message of buffered) {
+        messages = applyLiveMessage(messages, message, threadId);
+      }
       setState({
         status: "loaded",
-        messages: page.messages,
+        messages,
         nextBefore: page.nextBefore,
         loadEarlierError: null,
       });
     } catch (err) {
       if (genRef.current !== gen) return;
+      liveBufferRef.current = [];
       setState({ status: "error", message: describeMessageError(err) });
     } finally {
       if (genRef.current === gen) {
         inflightRef.current = false;
         inflightKindRef.current = null;
+        reloadInFlightRef.current = false;
         drainPendingReload();
       }
     }
@@ -198,6 +217,8 @@ export function useMessages(threadId: string) {
     inflightRef.current = false;
     inflightKindRef.current = null;
     pendingReloadRef.current = false;
+    reloadInFlightRef.current = false;
+    liveBufferRef.current = [];
     sendInflightRef.current = false;
     setSendStatus("idle");
     setSendError(null);
@@ -207,10 +228,20 @@ export function useMessages(threadId: string) {
   /**
    * Apply one live event message to the open window (IRISC-10).
    * Messages for another thread or duplicates are ignored; arrivals before
-   * the first load are covered by that load's snapshot.
+   * the first load are merged into that load's snapshot. While a full reload
+   * is owed or in flight the message is also buffered, because the reload's
+   * snapshot can predate it and the retained SSE cursor will not replay it.
    */
   const applyMessage = useCallback(
     (message: IrisMessage) => {
+      if (message.threadId !== threadId) return;
+      if (reloadInFlightRef.current || pendingReloadRef.current) {
+        const buffered = liveBufferRef.current;
+        if (!buffered.some((entry) => entry.id === message.id)) {
+          buffered.push(message);
+          if (buffered.length > 500) buffered.shift();
+        }
+      }
       setState((prev) => {
         if (prev.status !== "loaded") return prev;
         const messages = applyLiveMessage(prev.messages, message, threadId);
