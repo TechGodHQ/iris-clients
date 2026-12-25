@@ -4,7 +4,12 @@
  * The client is constructed with the gateway API base only: the generated SDK
  * must receive no token and this app must never add an Authorization header.
  */
-import { fetchThreadPage, PAGE_SIZE } from "../../src/lib/iris-api";
+import {
+  fetchMessagePage,
+  fetchThreadPage,
+  MESSAGE_PAGE_SIZE,
+  PAGE_SIZE,
+} from "../../src/lib/iris-api";
 import { setGatewayUrlOverride } from "../../src/lib/gateway";
 import {
   pageThreads,
@@ -16,8 +21,10 @@ import {
 } from "../browser/thread-paging";
 
 const mockListThreads = jest.fn();
+const mockListMessages = jest.fn();
 const mockIrisClient = jest.fn().mockImplementation(() => ({
   listThreads: mockListThreads,
+  listMessages: mockListMessages,
 }));
 
 jest.mock("@techgod/iris-client", () => ({
@@ -208,5 +215,134 @@ describe("fixture cursor contract (IRISC-19)", () => {
       const result = pageThreads(THREADS_ALL, cursor, PAGE_SIZE);
       expect(result.status).toBe(400);
     }
+  });
+});
+
+/**
+ * IRISC-14: message windows use the SDK's listMessages and Iris's exclusive
+ * `before` timestamp cursor. The guard rejects malformed records rather than
+ * returning a partial page.
+ */
+describe("fetchMessagePage", () => {
+  const THREAD_UUID = "550e8400-e29b-41d4-a716-446655440000";
+  const SENDER_UUID = "8b1d4a40-1b0e-4c1e-9c3b-4d2e5f607182";
+
+  const makeMessage = (i: number) => ({
+    id: `7c9e6679-7425-40de-944b-${String(i).padStart(12, "0")}`,
+    thread_id: THREAD_UUID,
+    source: "gmail",
+    source_id: `synthetic-source-${i}`,
+    sender: {
+      id: SENDER_UUID,
+      source: "gmail",
+      provider_instance: "pilot@example.invalid",
+      source_id: "pilot@example.invalid",
+      display_name: "Pilot Example",
+      avatar_url: null,
+      metadata: null,
+    },
+    kind: "text",
+    body: `Message ${i}`,
+    attachments: [],
+    timestamp: `2026-10-25T09:${String(i).padStart(2, "0")}:00Z`,
+    is_outbound: i % 2 === 0,
+    metadata: null,
+  });
+
+  const MESSAGES = Array.from({ length: MESSAGE_PAGE_SIZE }, (_, i) =>
+    makeMessage(i)
+  );
+
+  beforeEach(() => {
+    setGatewayUrlOverride(GATEWAY);
+    mockListMessages.mockReset();
+    mockIrisClient.mockClear();
+  });
+  afterEach(() => setGatewayUrlOverride(null));
+
+  it("throws when no gateway is configured", async () => {
+    setGatewayUrlOverride(null);
+    process.env.EXPO_PUBLIC_GATEWAY_URL = "";
+    await expect(fetchMessagePage(THREAD_UUID)).rejects.toThrow(
+      "Gateway URL is not configured"
+    );
+  });
+
+  it("builds the SDK client with the gateway /api base and no token", async () => {
+    mockListMessages.mockResolvedValue([]);
+    await fetchMessagePage(THREAD_UUID);
+    expect(mockIrisClient).toHaveBeenCalledTimes(1);
+    const options = mockIrisClient.mock.calls[0][0] as Record<string, unknown>;
+    expect(options).toEqual({ baseUrl: API_BASE });
+    expect("token" in options).toBe(false);
+  });
+
+  it("calls listMessages with thread_id and limit on the first window", async () => {
+    mockListMessages.mockResolvedValue([]);
+    await fetchMessagePage(THREAD_UUID);
+    expect(mockListMessages).toHaveBeenCalledWith({
+      thread_id: THREAD_UUID,
+      limit: MESSAGE_PAGE_SIZE,
+    });
+  });
+
+  it("calls listMessages with the before timestamp cursor", async () => {
+    mockListMessages.mockResolvedValue([]);
+    await fetchMessagePage(THREAD_UUID, "2026-10-25T09:00:00Z");
+    expect(mockListMessages).toHaveBeenCalledWith({
+      thread_id: THREAD_UUID,
+      limit: MESSAGE_PAGE_SIZE,
+      before: "2026-10-25T09:00:00Z",
+    });
+  });
+
+  it("returns refined, oldest-first messages from valid records", async () => {
+    mockListMessages.mockResolvedValue([makeMessage(1), makeMessage(0)]);
+    const page = await fetchMessagePage(THREAD_UUID);
+    expect(page.messages.map((m) => m.id)).toEqual([
+      makeMessage(0).id,
+      makeMessage(1).id,
+    ]);
+    expect(page.messages[0].senderName).toBe("Pilot Example");
+    expect(page.messages[0].body).toBe("Message 0");
+  });
+
+  it("rejects malformed records with a generic error", async () => {
+    const bad = { ...makeMessage(0) } as Record<string, unknown>;
+    delete bad.timestamp;
+    mockListMessages.mockResolvedValue([bad, makeMessage(1)]);
+    await expect(fetchMessagePage(THREAD_UUID)).rejects.toThrow(
+      "Invalid message response"
+    );
+  });
+
+  it("rejects a non-array response with a non-sensitive error", async () => {
+    mockListMessages.mockResolvedValue({ error: "private fixture content" });
+    await expect(fetchMessagePage(THREAD_UUID)).rejects.toThrow(
+      "Invalid message response"
+    );
+  });
+
+  it("returns nextBefore=null when fewer than a full page arrived", async () => {
+    mockListMessages.mockResolvedValue([makeMessage(0), makeMessage(1)]);
+    const page = await fetchMessagePage(THREAD_UUID);
+    expect(page.nextBefore).toBeNull();
+  });
+
+  it("returns the oldest timestamp as nextBefore on a full page", async () => {
+    mockListMessages.mockResolvedValue(MESSAGES);
+    const page = await fetchMessagePage(THREAD_UUID);
+    expect(page.nextBefore).toBe(makeMessage(0).timestamp);
+    expect(page.messages).toHaveLength(MESSAGE_PAGE_SIZE);
+  });
+
+  it("propagates ApiError 403 from listMessages", async () => {
+    const { ApiError } = jest.requireMock("@techgod/iris-client");
+    mockListMessages.mockRejectedValue(
+      new ApiError(403, { error: "forbidden" })
+    );
+    await expect(fetchMessagePage(THREAD_UUID)).rejects.toMatchObject({
+      status: 403,
+    });
   });
 });

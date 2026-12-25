@@ -22,6 +22,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { THREADS_ALL, pageThreads, parseLimit } = require('./thread-paging');
+const { MESSAGES_BY_THREAD, pageMessages } = require('./message-fixtures');
 
 const PORT = Number(process.env.PORT || 8090);
 const DIST_DIR = path.resolve(process.env.DIST_DIR || 'dist');
@@ -191,6 +192,32 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       sendJson(res, 200, result.threads);
+      return;
+    }
+
+    if (url.pathname.startsWith('/api/messages/') && req.method === 'GET') {
+      let threadId;
+      try {
+        threadId = decodeURIComponent(url.pathname.slice('/api/messages/'.length));
+      } catch {
+        sendJson(res, 400, { error: 'bad request' });
+        return;
+      }
+      const messages = MESSAGES_BY_THREAD.get(threadId);
+      if (!messages) {
+        sendJson(res, 404, { error: 'unknown thread' });
+        return;
+      }
+      const result = pageMessages(
+        messages,
+        url.searchParams.get('before'),
+        url.searchParams.get('limit')
+      );
+      if (result.status === 400) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, result.messages);
       return;
     }
 

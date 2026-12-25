@@ -1,7 +1,9 @@
 import React from "react";
+import { useRouter } from "expo-router";
 import { ActivityIndicator, Platform, StyleSheet, View } from "react-native";
 import GatewaySettingsScreen from "../src/components/GatewaySettingsScreen";
 import ThreadsScreen from "../src/components/ThreadsScreen";
+import type { IrisThread } from "../src/types/thread";
 import {
   buildTimeGatewayUrl,
   loadStoredGatewayUrl,
@@ -16,10 +18,23 @@ import {
  *   and shows the settings screen when neither is available.
  */
 export default function Index() {
+  const router = useRouter();
   const native = Platform.OS !== "web";
   const [ready, setReady] = React.useState(!native);
   const [gatewayUrl, setGatewayUrl] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+
+  const handleOpenThread = React.useCallback(
+    (thread: IrisThread) => {
+      router.push({
+        pathname: "/threads/[id]",
+        params: thread.title
+          ? { id: thread.id, title: thread.title }
+          : { id: thread.id },
+      });
+    },
+    [router]
+  );
 
   React.useEffect(() => {
     if (!native) return;
@@ -64,6 +79,7 @@ export default function Index() {
   return (
     <ThreadsScreen
       key={gatewayUrl ?? "web"}
+      onOpenThread={handleOpenThread}
       onOpenSettings={native ? () => setSettingsOpen(true) : undefined}
     />
   );

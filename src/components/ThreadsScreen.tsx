@@ -12,6 +12,8 @@ import { useThreads } from "../hooks/useThreads";
 import type { IrisThread } from "../types/thread";
 
 interface Props {
+  /** Opens the thread route for a pressed row. */
+  onOpenThread?: (thread: IrisThread) => void;
   /** Native only: opens the gateway URL settings screen. */
   onOpenSettings?: () => void;
 }
@@ -38,13 +40,22 @@ function providerLabel(thread: IrisThread): string {
   return thread.source;
 }
 
-function ThreadRow({ thread }: { thread: IrisThread }) {
+function ThreadRow({
+  thread,
+  onPress,
+}: {
+  thread: IrisThread;
+  onPress?: (thread: IrisThread) => void;
+}) {
   return (
-    // Read-only row — no press handler, no clickable stub
-    <View
+    // Pressable row: opens the thread route when a handler is supplied.
+    <TouchableOpacity
       style={styles.row}
       testID={`thread-row-${thread.id}`}
-      accessibilityRole="text"
+      accessibilityRole="button"
+      accessibilityLabel={`Open thread ${thread.title ?? thread.id}`}
+      onPress={onPress ? () => onPress(thread) : undefined}
+      disabled={!onPress}
     >
       <View style={styles.rowMain}>
         <View style={styles.rowHeader}>
@@ -71,11 +82,11 @@ function ThreadRow({ thread }: { thread: IrisThread }) {
           <Text style={styles.metaDate}>{formatDate(thread.last_message_at)}</Text>
         </View>
       </View>
-    </View>
+    </TouchableOpacity>
   );
 }
 
-export default function ThreadsScreen({ onOpenSettings }: Props) {
+export default function ThreadsScreen({ onOpenThread, onOpenSettings }: Props) {
   const { state, load, loadMore } = useThreads();
 
   React.useEffect(() => {
@@ -157,7 +168,9 @@ export default function ThreadsScreen({ onOpenSettings }: Props) {
         <FlatList
           data={state.threads}
           keyExtractor={(item) => `${item.provider_instance}:${item.id}`}
-          renderItem={({ item }) => <ThreadRow thread={item} />}
+          renderItem={({ item }) => (
+            <ThreadRow thread={item} onPress={onOpenThread} />
+          )}
           testID="threads-list"
           ListFooterComponent={
             <>
