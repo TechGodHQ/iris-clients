@@ -18,6 +18,7 @@ import {
   TextInput,
 } from "react-native";
 import { useMessages } from "../hooks/useMessages";
+import { useLiveEvents } from "../hooks/useLiveEvents";
 import { MESSAGE_PAGE_SIZE } from "../lib/iris-api";
 import type { IrisMessage } from "../types/message";
 
@@ -72,7 +73,7 @@ export default function ThreadMessagesScreen({
   threadTitle,
   onBack,
 }: Props) {
-  const { state, load, loadEarlier, send, sendStatus, sendError } =
+  const { state, load, loadEarlier, send, sendStatus, sendError, applyMessage } =
     useMessages(threadId);
   const [draft, setDraft] = React.useState("");
   const sending = sendStatus === "sending";
@@ -82,8 +83,17 @@ export default function ThreadMessagesScreen({
     load();
   }, [load]);
 
+  // Live events for this thread append without a reload; an expired cursor or
+  // dropped buffer triggers the full load. The stream starts only after the
+  // initial load effect so the first window and the subscription are ordered.
+  useLiveEvents({ threadId, onMessage: applyMessage, onReload: load });
+
   const handleRetry = React.useCallback(() => {
     load();
+  }, [load]);
+
+  const handleRefresh = React.useCallback(() => {
+    void load();
   }, [load]);
 
   const handleLoadEarlier = React.useCallback(() => {
@@ -121,7 +131,15 @@ export default function ThreadMessagesScreen({
         >
           {threadTitle ?? "Messages"}
         </Text>
-        <View style={styles.headerSpacer} />
+        <TouchableOpacity
+          onPress={handleRefresh}
+          testID="refresh-thread-button"
+          accessibilityRole="button"
+          accessibilityLabel="Refresh messages"
+          style={styles.refreshBtn}
+        >
+          <Text style={styles.refreshBtnText}>Refresh</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Loading */}
@@ -277,8 +295,16 @@ const styles = StyleSheet.create({
     color: "#f8fafc",
     marginHorizontal: 8,
   },
-  headerSpacer: {
+  refreshBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 8,
     minWidth: 88,
+    alignItems: "flex-end",
+  },
+  refreshBtnText: {
+    color: "#818cf8",
+    fontSize: 14,
+    fontWeight: "600",
   },
   center: {
     flex: 1,

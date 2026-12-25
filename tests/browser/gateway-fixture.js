@@ -17,6 +17,8 @@
 //   POST /__fixture/reset            reset scenario and request log
 //   POST /__fixture/scenario         {status, body, malformed} for /api/threads
 //   GET  /__fixture/requests         recorded /api requests (no credential values)
+//   POST /__fixture/emit             {thread_id, body?, message?} -> SSE message
+//   GET  /__fixture/sse-clients      active SSE subscriptions (thread filter)
 
 const http = require('node:http');
 const fs = require('node:fs');
@@ -57,6 +59,12 @@ let requests = [];
 const SENT_MESSAGES = new Map();
 let sendCounter = 0;
 
+// Synthetic SSE stream (IRISC-10): one retained entry per open
+// `GET /api/v1/events` response plus a broker-style event counter. Each
+// message frame carries `id: evt-<n>` as its opaque replay cursor.
+const SSE_CLIENTS = new Set();
+let sseCounter = 0;
+
 const FIXTURE_SENDER_ID = '8b1d4a40-1b0e-4c1e-9c3b-4d2e5f607182';
 
 function resetFixture() {
@@ -65,6 +73,17 @@ function resetFixture() {
   requests = [];
   SENT_MESSAGES.clear();
   sendCounter = 0;
+  sseCounter = 0;
+  // End any subscription left over from a previous page; its client is gone
+  // by the time the next test starts, so a fresh stream is the only client.
+  for (const client of SSE_CLIENTS) {
+    try {
+      client.res.end();
+    } catch {
+      // already closed
+    }
+  }
+  SSE_CLIENTS.clear();
 }
 
 function sendJson(res, status, payload) {
@@ -112,6 +131,36 @@ function makeSentMessage(threadId, body) {
       Date.UTC(2026, 11, 25, 5, 0, 0) + sendCounter * 1000
     ).toISOString(),
     is_outbound: true,
+    metadata: null,
+  };
+}
+
+// Synthetic inbound message for the SSE fixture. Timestamps sit after every
+// paged fixture window so a live event always sorts as the newest message.
+function makeLiveMessage(threadId, body) {
+  sseCounter += 1;
+  const suffix = sseCounter.toString(16).padStart(12, '0');
+  return {
+    id: `3d4e5f60-7182-4a9b-8c1d-${suffix}`,
+    thread_id: threadId,
+    source: 'gmail',
+    source_id: `synthetic-live-${sseCounter}`,
+    sender: {
+      id: FIXTURE_SENDER_ID,
+      source: 'gmail',
+      provider_instance: 'pilot@example.invalid',
+      source_id: 'pilot@example.invalid',
+      display_name: 'Pilot Example',
+      avatar_url: null,
+      metadata: null,
+    },
+    kind: 'text',
+    body: body || `Live message ${sseCounter}`,
+    attachments: [],
+    timestamp: new Date(
+      Date.UTC(2026, 11, 25, 6, 0, 0) + sseCounter * 1000
+    ).toISOString(),
+    is_outbound: false,
     metadata: null,
   };
 }
@@ -202,6 +251,60 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Test-only: broadcast one synthetic Message over every matching open SSE
+  // subscription (no thread filter or the message's own thread). Returns the
+  // message and cursor so tests can assert against the exact frame content.
+  if (url.pathname === '/__fixture/emit' && req.method === 'POST') {
+    try {
+      const payload = JSON.parse((await readBody(req)) || '{}');
+      const threadId = typeof payload.thread_id === 'string' ? payload.thread_id : '';
+      if (!threadId) {
+        sendJson(res, 400, { error: 'thread_id is required' });
+        return;
+      }
+      let message;
+      if (payload.message && typeof payload.message === 'object') {
+        sseCounter += 1;
+        message = payload.message;
+      } else {
+        message = makeLiveMessage(
+          threadId,
+          typeof payload.body === 'string' ? payload.body : undefined
+        );
+      }
+      if (message.thread_id !== threadId) {
+        sendJson(res, 400, { error: 'message.thread_id must match thread_id' });
+        return;
+      }
+      const cursor = `evt-${sseCounter}`;
+      const frame = `event: message\nid: ${cursor}\ndata: ${JSON.stringify(message)}\n\n`;
+      let delivered = 0;
+      for (const client of SSE_CLIENTS) {
+        if (client.threadId === null || client.threadId === message.thread_id) {
+          client.res.write(frame);
+          delivered += 1;
+        }
+      }
+      sendJson(res, 200, { ok: true, delivered, cursor, message });
+    } catch {
+      sendJson(res, 400, { error: 'invalid emit payload' });
+    }
+    return;
+  }
+
+  // Test-only: how many SSE subscriptions are open, and their filters. Lets
+  // Playwright await the subscription before emitting so no event is missed.
+  if (url.pathname === '/__fixture/sse-clients' && req.method === 'GET') {
+    sendJson(res, 200, {
+      count: SSE_CLIENTS.size,
+      clients: [...SSE_CLIENTS].map((client) => ({
+        threadId: client.threadId,
+        cursor: client.cursor,
+      })),
+    });
+    return;
+  }
+
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
     const login = req.headers['tailscale-user-login'];
     const authorized = typeof login === 'string' && login.trim() === ALLOWED_LOGIN;
@@ -262,6 +365,35 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       sendJson(res, 200, result.contacts);
+      return;
+    }
+
+    // Synthetic SSE stream (IRISC-10), shaped like Iris `subscribe_events`
+    // reached through the gateway: GET /api/v1/events with an optional
+    // exact-match thread_id filter and opaque cursor. Message frames carry the
+    // unchanged Message JSON with the broker cursor as the SSE `id`.
+    if (url.pathname === '/api/v1/events' && req.method === 'GET') {
+      const threadId = url.searchParams.get('thread_id');
+      const cursor = url.searchParams.get('cursor');
+      if (cursor === 'expired') {
+        sendJson(res, 409, { error: 'replay_cursor_expired', oldest_cursor: 'evt-0' });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+      const client = { res, threadId: threadId || null, cursor: cursor || null };
+      SSE_CLIENTS.add(client);
+      res.write(
+        `event: control\ndata: ${JSON.stringify({ kind: 'ready', registration_generation: sseCounter })}\n\n`
+      );
+      req.on('close', () => {
+        SSE_CLIENTS.delete(client);
+      });
       return;
     }
 

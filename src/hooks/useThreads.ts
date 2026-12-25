@@ -10,9 +10,11 @@
  * 403 means the gateway refused this device (tailnet identity mismatch);
  * 401 means Iris rejected the gateway's server-side credential.
  */
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { fetchThreadPage, ApiError, type ThreadPage } from "../lib/iris-api";
+import { applyMessageToThreadList } from "../lib/live-updates";
 import type { IrisThread } from "../types/thread";
+import type { IrisMessage } from "../types/message";
 
 export type ThreadsState =
   | { status: "idle" }
@@ -48,6 +50,23 @@ export function useThreads() {
   const genRef = useRef(0);
   // In-flight guard: true while any fetch is running
   const inflightRef = useRef(false);
+  // Latest committed state for event handlers without re-creating them per
+  // render. Refs only update in an effect, never during render.
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  // Bounded memory of applied event ids so a replayed event cannot inflate an
+  // unread badge twice.
+  const seenEventIdsRef = useRef<string[]>([]);
+
+  const rememberEvent = useCallback((id: string): boolean => {
+    const seen = seenEventIdsRef.current;
+    if (seen.includes(id)) return false;
+    seen.push(id);
+    if (seen.length > 500) seen.shift();
+    return true;
+  }, []);
 
   const load = useCallback(async () => {
     if (inflightRef.current) return;
@@ -112,5 +131,63 @@ export function useThreads() {
     setState({ status: "idle" });
   }, []);
 
-  return { state, load, loadMore, reset };
+  /**
+   * Reload the first page without leaving the loaded view (IRISC-10).
+   *
+   * Used by the manual Refresh control, by an event naming a thread that is
+   * not in the loaded page (a new thread) and by the expired-cursor fallback.
+   * A failure keeps the visible rows; the manual control remains available.
+   * Before the first successful load this falls back to the normal load.
+   */
+  const refresh = useCallback(async () => {
+    if (stateRef.current.status !== "loaded") {
+      await load();
+      return;
+    }
+    if (inflightRef.current) return;
+    inflightRef.current = true;
+    const gen = ++genRef.current;
+    try {
+      const page: ThreadPage = await fetchThreadPage();
+      if (genRef.current !== gen) return;
+      setState({
+        status: "loaded",
+        threads: page.threads,
+        nextCursor: page.nextCursor,
+        loadMoreError: null,
+      });
+    } catch {
+      // Keep the visible list and its cursor on a silent refresh failure.
+    } finally {
+      if (genRef.current === gen) inflightRef.current = false;
+    }
+  }, [load]);
+
+  /**
+   * Apply one live message event to the loaded list (IRISC-10). Events that
+   * arrive before the first page has loaded are ignored; the load snapshots
+   * the current threads. An unknown thread triggers a silent page-1 refresh
+   * so newly created threads appear without a user-initiated reload.
+   */
+  const applyMessage = useCallback(
+    (message: IrisMessage) => {
+      if (!rememberEvent(message.id)) return;
+      const current = stateRef.current;
+      if (current.status !== "loaded") return;
+      const threads = applyMessageToThreadList(current.threads, message);
+      if (threads === null) {
+        void refresh();
+        return;
+      }
+      setState({
+        status: "loaded",
+        threads,
+        nextCursor: current.nextCursor,
+        loadMoreError: current.loadMoreError,
+      });
+    },
+    [refresh, rememberEvent]
+  );
+
+  return { state, load, loadMore, refresh, applyMessage, reset };
 }

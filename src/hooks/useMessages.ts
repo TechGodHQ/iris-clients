@@ -16,6 +16,7 @@ import {
   type MessagePage,
 } from "../lib/iris-api";
 import type { IrisMessage } from "../types/message";
+import { applyLiveMessage } from "../lib/live-updates";
 import {
   DEVICE_NOT_ALLOWED_MESSAGE,
   GATEWAY_REJECTED_MESSAGE,
@@ -159,6 +160,23 @@ export function useMessages(threadId: string) {
   }, []);
 
   /**
+   * Apply one live event message to the open window (IRISC-10).
+   * Messages for another thread or duplicates are ignored; arrivals before
+   * the first load are covered by that load's snapshot.
+   */
+  const applyMessage = useCallback(
+    (message: IrisMessage) => {
+      setState((prev) => {
+        if (prev.status !== "loaded") return prev;
+        const messages = applyLiveMessage(prev.messages, message, threadId);
+        if (messages === prev.messages) return prev;
+        return { ...prev, messages };
+      });
+    },
+    [threadId]
+  );
+
+  /**
    * Send one text message to the open thread.
    *
    * Returns true only when the provider accepted it and the refined message is
@@ -205,6 +223,7 @@ export function useMessages(threadId: string) {
     send,
     sendStatus,
     sendError,
+    applyMessage,
     reset,
   };
 }
