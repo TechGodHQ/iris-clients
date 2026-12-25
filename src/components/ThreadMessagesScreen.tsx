@@ -14,9 +14,9 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  SafeAreaView,
   TextInput,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useMessages } from "../hooks/useMessages";
 import { useLiveEvents } from "../hooks/useLiveEvents";
 import { MESSAGE_PAGE_SIZE } from "../lib/iris-api";
@@ -75,6 +75,7 @@ export default function ThreadMessagesScreen({
 }: Props) {
   const { state, load, loadEarlier, send, sendStatus, sendError, applyMessage } =
     useMessages(threadId);
+  const insets = useSafeAreaInsets();
   const [draft, setDraft] = React.useState("");
   const sending = sendStatus === "sending";
   const canSend = !sending && draft.trim().length > 0;
@@ -111,7 +112,13 @@ export default function ThreadMessagesScreen({
   }, [draft, sending, send]);
 
   return (
-    <SafeAreaView style={styles.container}>
+    <View
+      testID="thread-messages-screen"
+      style={[
+        styles.container,
+        { paddingTop: insets.top, paddingBottom: insets.bottom },
+      ]}
+    >
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity
@@ -259,7 +266,7 @@ export default function ThreadMessagesScreen({
           </View>
         </View>
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 

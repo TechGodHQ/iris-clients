@@ -6,8 +6,8 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  SafeAreaView,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useContacts } from "../hooks/useContacts";
 import type { IrisContact } from "../types/contact";
 
@@ -49,6 +49,7 @@ function ContactRow({ contact }: { contact: IrisContact }) {
 
 export default function ContactsScreen({ onOpenThreads }: Props) {
   const { state, load, loadMore } = useContacts();
+  const insets = useSafeAreaInsets();
 
   React.useEffect(() => {
     load();
@@ -65,7 +66,13 @@ export default function ContactsScreen({ onOpenThreads }: Props) {
   }, [state, loadMore]);
 
   return (
-    <SafeAreaView style={styles.container}>
+    <View
+      testID="contacts-screen"
+      style={[
+        styles.container,
+        { paddingTop: insets.top, paddingBottom: insets.bottom },
+      ]}
+    >
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle} accessibilityRole="header">
@@ -155,7 +162,7 @@ export default function ContactsScreen({ onOpenThreads }: Props) {
           }
         />
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
