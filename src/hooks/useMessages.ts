@@ -8,7 +8,7 @@
  * Messages are displayed oldest-to-newest. Earlier pages are requested with
  * Iris's exclusive `before` timestamp cursor and prepended, deduplicated by id.
  */
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import {
   fetchMessagePage,
   sendThreadMessage,
@@ -16,6 +16,7 @@ import {
   type MessagePage,
 } from "../lib/iris-api";
 import type { IrisMessage } from "../types/message";
+import { applyLiveMessage } from "../lib/live-updates";
 import {
   DEVICE_NOT_ALLOWED_MESSAGE,
   GATEWAY_REJECTED_MESSAGE,
@@ -83,80 +84,173 @@ export function useMessages(threadId: string) {
   const genRef = useRef(0);
   // In-flight guard: true while any fetch is running.
   const inflightRef = useRef(false);
+  // Which fetch owns the in-flight slot: a reload may be safely dropped behind
+  // another full load (same page), but must be deferred behind a pagination
+  // fetch so an expired-cursor reload is never silently skipped.
+  const inflightKindRef = useRef<"load" | "loadEarlier" | null>(null);
+  // A full reload owed because onReload (expired cursor / dropped buffer)
+  // arrived while an earlier-page fetch was in flight.
+  const pendingReloadRef = useRef(false);
+  // True while a full reload owns the in-flight slot. Live messages that
+  // arrive meanwhile are buffered and merged into the reloaded window: the
+  // retained SSE cursor has already advanced past them, so the snapshot is
+  // the only other chance to keep them.
+  const reloadInFlightRef = useRef(false);
+  // Live messages buffered while a full reload is owed or in flight.
+  const liveBufferRef = useRef<IrisMessage[]>([]);
+  // The reload implementation is referenced from fetch finalizers, which are
+  // declared before it.
+  const loadRef = useRef<() => Promise<void>>(async () => undefined);
   // Separate in-flight guard for sends; a double tap must issue one request.
   const sendInflightRef = useRef(false);
 
+  const drainPendingReload = useCallback(() => {
+    if (!pendingReloadRef.current || inflightRef.current) return;
+    pendingReloadRef.current = false;
+    void loadRef.current();
+  }, []);
+
   const load = useCallback(async () => {
     if (!threadId) return;
-    if (inflightRef.current) return;
+    if (inflightRef.current) {
+      // A full load already in flight returns the same first page, so a
+      // duplicate request is dropped. A pagination fetch does not, so queue
+      // the reload for its finalizer.
+      if (inflightKindRef.current === "loadEarlier") {
+        pendingReloadRef.current = true;
+      }
+      return;
+    }
     inflightRef.current = true;
+    inflightKindRef.current = "load";
+    reloadInFlightRef.current = true;
     const gen = ++genRef.current;
     setState({ status: "loading" });
     try {
       const page: MessagePage = await fetchMessagePage(threadId);
       if (genRef.current !== gen) return; // stale — reset or another load happened
+      // Live messages that arrived while this reload was owed or in flight are
+      // merged into the reloaded window: the snapshot can predate them and the
+      // retained SSE cursor will not replay them.
+      let messages = page.messages;
+      const buffered = liveBufferRef.current;
+      liveBufferRef.current = [];
+      for (const message of buffered) {
+        messages = applyLiveMessage(messages, message, threadId);
+      }
       setState({
         status: "loaded",
-        messages: page.messages,
+        messages,
         nextBefore: page.nextBefore,
         loadEarlierError: null,
       });
     } catch (err) {
       if (genRef.current !== gen) return;
+      liveBufferRef.current = [];
       setState({ status: "error", message: describeMessageError(err) });
     } finally {
-      if (genRef.current === gen) inflightRef.current = false;
+      if (genRef.current === gen) {
+        inflightRef.current = false;
+        inflightKindRef.current = null;
+        reloadInFlightRef.current = false;
+        drainPendingReload();
+      }
     }
-  }, [threadId]);
+  }, [threadId, drainPendingReload]);
+
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   const loadEarlier = useCallback(async () => {
     if (inflightRef.current) return; // prevent race
     if (state.status !== "loaded") return;
     if (!state.nextBefore) return;
     const before = state.nextBefore;
-    const existingMessages = state.messages;
     inflightRef.current = true;
+    inflightKindRef.current = "loadEarlier";
     const gen = genRef.current;
-    // Optimistically keep loaded state; clear the inline earlier-page error.
-    setState({
-      status: "loaded",
-      messages: existingMessages,
-      nextBefore: before,
-      loadEarlierError: null,
-    });
+    // Optimistically keep the loaded state; clear the inline earlier-page
+    // error. Functional so a live message that landed since the last render
+    // is not rolled back.
+    setState((prev) =>
+      prev.status === "loaded" ? { ...prev, loadEarlierError: null } : prev
+    );
     try {
       const page: MessagePage = await fetchMessagePage(threadId, before);
       if (genRef.current !== gen) return;
-      const seen = new Set(existingMessages.map((m) => m.id));
-      const older = page.messages.filter((m) => !seen.has(m.id));
-      setState({
-        status: "loaded",
-        messages: sortMessages([...older, ...existingMessages]),
-        nextBefore: page.nextBefore,
-        loadEarlierError: null,
+      // Merge into the committed window rather than the click-time snapshot: a
+      // live message applied while this page was in flight has already updated
+      // prev.messages, and replacing it with a stale snapshot would erase it.
+      setState((prev) => {
+        if (prev.status !== "loaded") return prev;
+        const seen = new Set(prev.messages.map((m) => m.id));
+        const older = page.messages.filter((m) => !seen.has(m.id));
+        return {
+          ...prev,
+          messages: sortMessages([...older, ...prev.messages]),
+          nextBefore: page.nextBefore,
+          loadEarlierError: null,
+        };
       });
     } catch (err) {
       if (genRef.current !== gen) return;
-      // Preserve the already-visible window and surface an inline error.
-      setState({
-        status: "loaded",
-        messages: existingMessages,
-        nextBefore: before,
-        loadEarlierError: describeEarlierError(err),
-      });
+      // Preserve the committed window (including any live message) and
+      // surface an inline error; the same cursor remains for retry.
+      const message = describeEarlierError(err);
+      setState((prev) =>
+        prev.status === "loaded"
+          ? { ...prev, loadEarlierError: message }
+          : prev
+      );
     } finally {
-      if (genRef.current === gen) inflightRef.current = false;
+      if (genRef.current === gen) {
+        inflightRef.current = false;
+        inflightKindRef.current = null;
+        drainPendingReload();
+      }
     }
-  }, [state, threadId]);
+  }, [state, threadId, drainPendingReload]);
 
   const reset = useCallback(() => {
     genRef.current++; // invalidate any in-flight response
     inflightRef.current = false;
+    inflightKindRef.current = null;
+    pendingReloadRef.current = false;
+    reloadInFlightRef.current = false;
+    liveBufferRef.current = [];
     sendInflightRef.current = false;
     setSendStatus("idle");
     setSendError(null);
     setState({ status: "idle" });
   }, []);
+
+  /**
+   * Apply one live event message to the open window (IRISC-10).
+   * Messages for another thread or duplicates are ignored; arrivals before
+   * the first load are merged into that load's snapshot. While a full reload
+   * is owed or in flight the message is also buffered, because the reload's
+   * snapshot can predate it and the retained SSE cursor will not replay it.
+   */
+  const applyMessage = useCallback(
+    (message: IrisMessage) => {
+      if (message.threadId !== threadId) return;
+      if (reloadInFlightRef.current || pendingReloadRef.current) {
+        const buffered = liveBufferRef.current;
+        if (!buffered.some((entry) => entry.id === message.id)) {
+          buffered.push(message);
+          if (buffered.length > 500) buffered.shift();
+        }
+      }
+      setState((prev) => {
+        if (prev.status !== "loaded") return prev;
+        const messages = applyLiveMessage(prev.messages, message, threadId);
+        if (messages === prev.messages) return prev;
+        return { ...prev, messages };
+      });
+    },
+    [threadId]
+  );
 
   /**
    * Send one text message to the open thread.
@@ -205,6 +299,7 @@ export function useMessages(threadId: string) {
     send,
     sendStatus,
     sendError,
+    applyMessage,
     reset,
   };
 }

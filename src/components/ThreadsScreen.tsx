@@ -9,6 +9,7 @@ import {
   SafeAreaView,
 } from "react-native";
 import { useThreads } from "../hooks/useThreads";
+import { useLiveEvents } from "../hooks/useLiveEvents";
 import type { IrisThread } from "../types/thread";
 
 interface Props {
@@ -93,15 +94,23 @@ export default function ThreadsScreen({
   onOpenContacts,
   onOpenSettings,
 }: Props) {
-  const { state, load, loadMore } = useThreads();
+  const { state, load, loadMore, refresh, applyMessage } = useThreads();
 
   React.useEffect(() => {
     load();
   }, [load]);
 
+  // The list stays live while the app is open: message events reorder rows and
+  // bump unread badges, an expired cursor triggers refresh (full reload).
+  useLiveEvents({ onMessage: applyMessage, onReload: refresh });
+
   const handleRetry = React.useCallback(() => {
     load();
   }, [load]);
+
+  const handleRefresh = React.useCallback(() => {
+    void refresh();
+  }, [refresh]);
 
   const handleLoadMore = React.useCallback(() => {
     if (state.status === "loaded" && state.nextCursor) {
@@ -117,6 +126,15 @@ export default function ThreadsScreen({
           Threads
         </Text>
         <View style={styles.headerActions}>
+          <TouchableOpacity
+            onPress={handleRefresh}
+            testID="refresh-button"
+            accessibilityRole="button"
+            accessibilityLabel="Refresh threads"
+            style={styles.headerBtn}
+          >
+            <Text style={styles.headerBtnText}>Refresh</Text>
+          </TouchableOpacity>
           {onOpenContacts ? (
             <TouchableOpacity
               onPress={onOpenContacts}

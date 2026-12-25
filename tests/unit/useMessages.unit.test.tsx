@@ -200,6 +200,50 @@ describe("useMessages", () => {
     expect(result.current.state.loadEarlierError).toBe(GENERIC_EARLIER_ERROR);
   });
 
+  it("keeps a live message applied during an in-flight earlier page", async () => {
+    const first = makeMessage(1);
+    const earlier = makeMessage(0);
+    const live = makeMessage(9);
+
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [first],
+      nextBefore: "cursor",
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const pending = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(pending.promise);
+    let loadEarlierPromise!: Promise<void>;
+    act(() => {
+      loadEarlierPromise = result.current.loadEarlier();
+    });
+    act(() => {
+      result.current.applyMessage(live);
+    });
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      first.id,
+      live.id,
+    ]);
+
+    await act(async () => {
+      pending.resolve({ messages: [earlier], nextBefore: null });
+      await loadEarlierPromise;
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      earlier.id,
+      first.id,
+      live.id,
+    ]);
+    expect(result.current.state.nextBefore).toBeNull();
+    expect(result.current.state.loadEarlierError).toBeNull();
+  });
+
   it("ignores a second load while one is in flight", async () => {
     const pending = deferred<MessagePage>();
     mockFetchMessagePage.mockReturnValue(pending.promise);
@@ -216,6 +260,63 @@ describe("useMessages", () => {
     await act(async () => {
       pending.resolve({ messages: [], nextBefore: null });
       await first;
+      await Promise.resolve();
+    });
+
+    // A duplicate full load is covered by the in-flight page; it is not queued.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("defers the expired-cursor reload until an in-flight earlier page settles", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: LATEST_WINDOW,
+      nextBefore: "cursor",
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const earlierPending = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(earlierPending.promise);
+    let loadEarlierPromise!: Promise<void>;
+    act(() => {
+      loadEarlierPromise = result.current.loadEarlier();
+    });
+
+    // onReload (expired cursor / dropped buffer) while Load earlier is pending.
+    let reloadPromise!: Promise<void>;
+    act(() => {
+      reloadPromise = result.current.load();
+    });
+    // Queued behind the pagination fetch, not silently dropped.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(2);
+
+    const reloaded = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(reloaded.promise);
+    await act(async () => {
+      earlierPending.resolve({ messages: EARLIER_WINDOW, nextBefore: null });
+      await loadEarlierPromise;
+    });
+    await act(async () => {
+      await reloadPromise;
+    });
+    // The deferred full reload ran once the earlier page settled.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(3);
+    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(THREAD_ID);
+    expect(result.current.state).toEqual({ status: "loading" });
+
+    await act(async () => {
+      reloaded.resolve({ messages: LATEST_WINDOW, nextBefore: "cursor" });
+      await reloaded.promise;
+      await Promise.resolve();
+    });
+
+    expect(result.current.state).toEqual({
+      status: "loaded",
+      messages: LATEST_WINDOW,
+      nextBefore: "cursor",
+      loadEarlierError: null,
     });
   });
 
@@ -414,5 +515,99 @@ describe("useMessages", () => {
       expect(result.current.sendStatus).toBe("idle");
       expect(result.current.sendError).toBeNull();
     });
+  });
+
+  it("merges a live message that arrives during an in-flight reload", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [makeMessage(1)],
+      nextBefore: "cursor",
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const pending = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(pending.promise);
+    let reloadPromise!: Promise<void>;
+    act(() => {
+      reloadPromise = result.current.load();
+    });
+    expect(result.current.state).toEqual({ status: "loading" });
+
+    const live = makeMessage(9);
+    act(() => {
+      // Arrives while the reload is pending: the retained SSE cursor will not
+      // replay it, so the reload must merge it instead of dropping it.
+      result.current.applyMessage(live);
+    });
+
+    await act(async () => {
+      pending.resolve({ messages: [makeMessage(1)], nextBefore: "cursor" });
+      await reloadPromise;
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      makeMessage(1).id,
+      live.id,
+    ]);
+  });
+
+  it("merges a live message that arrives while a reload is queued behind an earlier page", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [makeMessage(1), makeMessage(2)],
+      nextBefore: "cursor",
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const earlierPending = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(earlierPending.promise);
+    let loadEarlierPromise!: Promise<void>;
+    act(() => {
+      loadEarlierPromise = result.current.loadEarlier();
+    });
+
+    // Expired cursor / dropped buffer while Load earlier is pending: the
+    // reload is queued, then a live message arrives during the queued window.
+    let reloadPromise!: Promise<void>;
+    act(() => {
+      reloadPromise = result.current.load();
+    });
+    const live = makeMessage(9);
+    act(() => {
+      result.current.applyMessage(live);
+    });
+
+    const reloaded = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(reloaded.promise);
+    await act(async () => {
+      earlierPending.resolve({ messages: [makeMessage(0)], nextBefore: null });
+      await loadEarlierPromise;
+    });
+    await act(async () => {
+      await reloadPromise;
+    });
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      // The stale reload snapshot predates the live message.
+      reloaded.resolve({
+        messages: [makeMessage(1), makeMessage(2)],
+        nextBefore: "cursor",
+      });
+      await reloaded.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      makeMessage(1).id,
+      makeMessage(2).id,
+      live.id,
+    ]);
   });
 });
