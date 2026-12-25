@@ -93,37 +93,50 @@ export function useThreads() {
   const loadMore = useCallback(async (cursor: string) => {
     if (inflightRef.current) return; // prevent race
     if (state.status !== "loaded") return;
-    const existingThreads = state.threads;
-    const existingCursor = state.nextCursor;
     inflightRef.current = true;
     const gen = genRef.current;
-    // Optimistically keep loaded state; clear loadMoreError
-    setState({ status: "loaded", threads: existingThreads, nextCursor: existingCursor, loadMoreError: null });
+    // Optimistically keep the loaded state; clear loadMoreError. Functional so
+    // an event that landed since the last render is not rolled back.
+    setState((prev) =>
+      prev.status === "loaded" ? { ...prev, loadMoreError: null } : prev
+    );
     try {
       const page: ThreadPage = await fetchThreadPage(cursor);
       if (genRef.current !== gen) return;
-      // Deduplicate by provider_instance+id
-      const seen = new Set(existingThreads.map(t => `${t.provider_instance}:${t.id}`));
-      const fresh = page.threads.filter(t => !seen.has(`${t.provider_instance}:${t.id}`));
-      setState({
-        status: "loaded",
-        threads: [...existingThreads, ...fresh],
-        nextCursor: page.nextCursor,
-        loadMoreError: null,
+      // Merge into the committed list rather than the click-time snapshot: a
+      // live event applied while this page was in flight has already updated
+      // prev.threads, and replacing it with a stale snapshot would undo it.
+      setState((prev) => {
+        if (prev.status !== "loaded") return prev;
+        // Deduplicate by provider_instance+id; keep live-updated rows and
+        // their order, appending only rows the committed page does not have.
+        const seen = new Set(
+          prev.threads.map((t) => `${t.provider_instance}:${t.id}`)
+        );
+        const fresh = page.threads.filter(
+          (t) => !seen.has(`${t.provider_instance}:${t.id}`)
+        );
+        return {
+          ...prev,
+          threads: [...prev.threads, ...fresh],
+          nextCursor: page.nextCursor,
+          loadMoreError: null,
+        };
       });
     } catch (err) {
       if (genRef.current !== gen) return;
-      // Preserve existing rows, surface inline error
-      setState({
-        status: "loaded",
-        threads: existingThreads,
-        nextCursor: existingCursor,
-        loadMoreError: describeLoadMoreError(err),
-      });
+      // Preserve the committed rows (including any live update), surface the
+      // inline error and keep the cursor for retry.
+      const message = describeLoadMoreError(err);
+      setState((prev) =>
+        prev.status === "loaded"
+          ? { ...prev, loadMoreError: message }
+          : prev
+      );
     } finally {
       inflightRef.current = false;
     }
-  }, [state]);
+  }, [state.status]);
 
   const reset = useCallback(() => {
     genRef.current++; // invalidate any in-flight

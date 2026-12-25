@@ -120,6 +120,64 @@ describe("useThreads live events (IRISC-10)", () => {
     expect(mockFetchThreadPage).toHaveBeenCalledTimes(1);
   });
 
+  it("merges page 2 into a live-updated list instead of overwriting it", async () => {
+    const { result } = renderHook(() => useThreads());
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [
+        thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+        thread(THREAD_B, "2026-12-25T05:00:00.000Z"),
+      ],
+      nextCursor: "cursor-2",
+    });
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const pending = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(pending.promise);
+    let loadMorePromise!: Promise<void>;
+    act(() => {
+      loadMorePromise = result.current.loadMore("cursor-2");
+    });
+
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_A, "2026-12-25T06:10:00.000Z", "msg-live-a")
+      );
+    });
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads[0]).toMatchObject({
+      id: THREAD_A,
+      unread_count: 1,
+      last_message_at: "2026-12-25T06:10:00.000Z",
+    });
+
+    await act(async () => {
+      // The stale page-2 copy of A and the new C must not clobber the live A.
+      pending.resolve({
+        threads: [
+          thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+          thread(THREAD_C, "2026-12-25T04:00:00.000Z"),
+        ],
+        nextCursor: null,
+      });
+      await loadMorePromise;
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads.map((t) => t.id)).toEqual([
+      THREAD_A,
+      THREAD_B,
+      THREAD_C,
+    ]);
+    expect(result.current.state.threads[0]).toMatchObject({
+      unread_count: 1,
+      last_message_at: "2026-12-25T06:10:00.000Z",
+    });
+    expect(result.current.state.nextCursor).toBeNull();
+    expect(result.current.state.loadMoreError).toBeNull();
+  });
+
   it("refreshes page 1 when an event names a thread outside the loaded page", async () => {
     const { result } = renderHook(() => useThreads());
     await loadPage(result, [thread(THREAD_A, "2026-12-25T06:00:00.000Z")]);

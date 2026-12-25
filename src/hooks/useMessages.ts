@@ -115,36 +115,41 @@ export function useMessages(threadId: string) {
     if (state.status !== "loaded") return;
     if (!state.nextBefore) return;
     const before = state.nextBefore;
-    const existingMessages = state.messages;
     inflightRef.current = true;
     const gen = genRef.current;
-    // Optimistically keep loaded state; clear the inline earlier-page error.
-    setState({
-      status: "loaded",
-      messages: existingMessages,
-      nextBefore: before,
-      loadEarlierError: null,
-    });
+    // Optimistically keep the loaded state; clear the inline earlier-page
+    // error. Functional so a live message that landed since the last render
+    // is not rolled back.
+    setState((prev) =>
+      prev.status === "loaded" ? { ...prev, loadEarlierError: null } : prev
+    );
     try {
       const page: MessagePage = await fetchMessagePage(threadId, before);
       if (genRef.current !== gen) return;
-      const seen = new Set(existingMessages.map((m) => m.id));
-      const older = page.messages.filter((m) => !seen.has(m.id));
-      setState({
-        status: "loaded",
-        messages: sortMessages([...older, ...existingMessages]),
-        nextBefore: page.nextBefore,
-        loadEarlierError: null,
+      // Merge into the committed window rather than the click-time snapshot: a
+      // live message applied while this page was in flight has already updated
+      // prev.messages, and replacing it with a stale snapshot would erase it.
+      setState((prev) => {
+        if (prev.status !== "loaded") return prev;
+        const seen = new Set(prev.messages.map((m) => m.id));
+        const older = page.messages.filter((m) => !seen.has(m.id));
+        return {
+          ...prev,
+          messages: sortMessages([...older, ...prev.messages]),
+          nextBefore: page.nextBefore,
+          loadEarlierError: null,
+        };
       });
     } catch (err) {
       if (genRef.current !== gen) return;
-      // Preserve the already-visible window and surface an inline error.
-      setState({
-        status: "loaded",
-        messages: existingMessages,
-        nextBefore: before,
-        loadEarlierError: describeEarlierError(err),
-      });
+      // Preserve the committed window (including any live message) and
+      // surface an inline error; the same cursor remains for retry.
+      const message = describeEarlierError(err);
+      setState((prev) =>
+        prev.status === "loaded"
+          ? { ...prev, loadEarlierError: message }
+          : prev
+      );
     } finally {
       if (genRef.current === gen) inflightRef.current = false;
     }

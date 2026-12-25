@@ -200,6 +200,50 @@ describe("useMessages", () => {
     expect(result.current.state.loadEarlierError).toBe(GENERIC_EARLIER_ERROR);
   });
 
+  it("keeps a live message applied during an in-flight earlier page", async () => {
+    const first = makeMessage(1);
+    const earlier = makeMessage(0);
+    const live = makeMessage(9);
+
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [first],
+      nextBefore: "cursor",
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const pending = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(pending.promise);
+    let loadEarlierPromise!: Promise<void>;
+    act(() => {
+      loadEarlierPromise = result.current.loadEarlier();
+    });
+    act(() => {
+      result.current.applyMessage(live);
+    });
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      first.id,
+      live.id,
+    ]);
+
+    await act(async () => {
+      pending.resolve({ messages: [earlier], nextBefore: null });
+      await loadEarlierPromise;
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      earlier.id,
+      first.id,
+      live.id,
+    ]);
+    expect(result.current.state.nextBefore).toBeNull();
+    expect(result.current.state.loadEarlierError).toBeNull();
+  });
+
   it("ignores a second load while one is in flight", async () => {
     const pending = deferred<MessagePage>();
     mockFetchMessagePage.mockReturnValue(pending.promise);
