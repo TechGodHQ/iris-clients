@@ -40,18 +40,28 @@ export class SseParser {
   private buffer = "";
 
   push(chunk: string): SseEvent[] {
-    // Normalise line endings on the retained tail as well, so a CRLF split
-    // across two chunks becomes one line break, not two.
-    this.buffer = (this.buffer + chunk).replace(/\r\n?/g, "\n");
+    // Hold a trailing CR until the next chunk: it may be the first half of a
+    // CRLF pair split across chunks. Normalising it now would turn "...\r" +
+    // "\n..." into a false blank line and split the frame there.
+    let text = this.buffer + chunk;
+    let held = "";
+    if (text.endsWith("\r")) {
+      held = "\r";
+      text = text.slice(0, -1);
+    }
+    // Normalise the complete sequences on the retained tail as well, so a
+    // CRLF split across two chunks becomes one line break, not two.
+    text = text.replace(/\r\n?/g, "\n");
     const events: SseEvent[] = [];
-    let boundary = this.buffer.indexOf("\n\n");
+    let boundary = text.indexOf("\n\n");
     while (boundary !== -1) {
-      const frame = this.buffer.slice(0, boundary);
-      this.buffer = this.buffer.slice(boundary + 2);
+      const frame = text.slice(0, boundary);
+      text = text.slice(boundary + 2);
       const event = parseFrame(frame);
       if (event) events.push(event);
-      boundary = this.buffer.indexOf("\n\n");
+      boundary = text.indexOf("\n\n");
     }
+    this.buffer = text + held;
     return events;
   }
 }
@@ -187,6 +197,7 @@ export async function openEventStream(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const parser = new SseParser();
+  let completed = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -199,7 +210,18 @@ export async function openEventStream(
     for (const event of parser.push(decoder.decode())) {
       handleEvent(event, options);
     }
+    completed = true;
   } finally {
+    if (!completed) {
+      // A terminal frame (event: error / dropped live buffer) or an abort
+      // leaves the response body open; cancel it before propagating so the
+      // old connection cannot linger beside the next reconnect.
+      try {
+        await reader.cancel();
+      } catch {
+        // The body may already be closed or errored; nothing left to cancel.
+      }
+    }
     reader.releaseLock();
   }
 }

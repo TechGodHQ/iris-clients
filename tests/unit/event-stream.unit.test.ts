@@ -95,6 +95,22 @@ describe("SseParser", () => {
       { event: "message", data: "line one\nline two", id: null },
     ]);
   });
+
+  it("keeps a CRLF split between CR and LF as one line ending", () => {
+    const parser = new SseParser();
+    expect(parser.push("id: evt-1\r")).toEqual([]);
+    expect(parser.push('\ndata: {"a":1}\r\n\r\n')).toEqual([
+      { event: "message", data: '{"a":1}', id: "evt-1" },
+    ]);
+  });
+
+  it("keeps the event type when a CRLF splits right after `event:`", () => {
+    const parser = new SseParser();
+    expect(parser.push("event: error\r")).toEqual([]);
+    expect(parser.push('\ndata: {"error":"boom"}\r\n\r\n')).toEqual([
+      { event: "error", data: '{"error":"boom"}', id: null },
+    ]);
+  });
 });
 
 describe("eventStreamUrl", () => {
@@ -194,6 +210,49 @@ describe("openEventStream", () => {
         onCursor: jest.fn(),
       })
     ).rejects.toThrow("Event stream failed with HTTP 403");
+  });
+
+  it("cancels the response body when a terminal frame ends the stream", async () => {
+    for (const [chunk, message] of [
+      [
+        'event: error\ndata: {"error":"boom"}\n\n',
+        "Iris reported a stream error",
+      ],
+      [
+        'event: control\ndata: {"kind":"inbox_live_buffer_overflow"}\n\n',
+        "Event stream reported a dropped live buffer",
+      ],
+    ] as const) {
+      const cancel = jest.fn().mockResolvedValue(undefined);
+      const releaseLock = jest.fn();
+      const read = jest
+        .fn()
+        .mockResolvedValueOnce({
+          done: false,
+          value: new TextEncoder().encode(chunk),
+        })
+        .mockResolvedValue({ done: true, value: undefined });
+      const response = {
+        status: 200,
+        ok: true,
+        body: { getReader: () => ({ read, cancel, releaseLock }) },
+      } as unknown as Response;
+      const fetchMock = jest.fn().mockResolvedValue(response);
+
+      await expect(
+        openEventStream({
+          signal: new AbortController().signal,
+          fetchImpl: fetchMock as unknown as typeof fetch,
+          apiBase: "http://127.0.0.1:8090/api",
+          onMessage: jest.fn(),
+          onCursor: jest.fn(),
+        })
+      ).rejects.toThrow(message);
+      // Without the cancel the old HTTP body stays open beside the reconnect
+      // attempt, so the connection leaks on every terminal frame.
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(releaseLock).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

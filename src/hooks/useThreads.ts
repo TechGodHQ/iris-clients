@@ -174,16 +174,20 @@ export function useThreads() {
       if (!rememberEvent(message.id)) return;
       const current = stateRef.current;
       if (current.status !== "loaded") return;
-      const threads = applyMessageToThreadList(current.threads, message);
-      if (threads === null) {
+      // The unknown-thread check uses the last committed page; a stale answer
+      // only costs one in-flight-guarded page-1 refresh. The list update
+      // itself is functional, so every event dispatched from one SSE chunk
+      // (reconnect replay or a burst) composes with the previous one instead
+      // of overwriting it from a pre-batch snapshot.
+      if (!current.threads.some((thread) => thread.id === message.threadId)) {
         void refresh();
         return;
       }
-      setState({
-        status: "loaded",
-        threads,
-        nextCursor: current.nextCursor,
-        loadMoreError: current.loadMoreError,
+      setState((prev) => {
+        if (prev.status !== "loaded") return prev;
+        const threads = applyMessageToThreadList(prev.threads, message);
+        if (threads === null) return prev;
+        return { ...prev, threads };
       });
     },
     [refresh, rememberEvent]
