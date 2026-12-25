@@ -8,14 +8,23 @@
 import { IrisClient, ApiError } from "@techgod/iris-client";
 import { apiBaseUrl } from "./gateway";
 import { refineThread, type IrisThread } from "../types/thread";
+import { refineMessage, type IrisMessage } from "../types/message";
 
 export { ApiError };
 
 export const PAGE_SIZE = 20;
+export const MESSAGE_PAGE_SIZE = 20;
 
 export interface ThreadPage {
   threads: IrisThread[];
   nextCursor: string | null;
+}
+
+export interface MessagePage {
+  /** Oldest-first within the returned window, exactly how Iris orders messages. */
+  messages: IrisMessage[];
+  /** Exclusive `before` cursor for the previous window, or null when the start is reached. */
+  nextBefore: string | null;
 }
 
 function makeClient(): IrisClient {
@@ -48,4 +57,48 @@ export async function fetchThreadPage(cursor?: string): Promise<ThreadPage> {
       : null;
 
   return { threads, nextCursor };
+}
+
+/**
+ * Fetch one window of messages for a thread through the generated SDK.
+ *
+ * Iris orders messages oldest-first within a window and exposes an exclusive
+ * `before` timestamp cursor (there is no message cursor), so a full page means
+ * there may be earlier messages and the window's oldest timestamp is the next
+ * `before` value.
+ */
+export async function fetchMessagePage(
+  threadId: string,
+  before?: string
+): Promise<MessagePage> {
+  const client = makeClient();
+  const params = before
+    ? { thread_id: threadId, limit: MESSAGE_PAGE_SIZE, before }
+    : { thread_id: threadId, limit: MESSAGE_PAGE_SIZE };
+  const raw = await client.listMessages(params);
+
+  // A malformed record must not turn an incomplete response into a successful page.
+  // The generic error prevents remote content from entering UI diagnostics.
+  if (!Array.isArray(raw)) throw new Error("Invalid message response");
+  let messages: IrisMessage[];
+  try {
+    messages = raw.map(refineMessage);
+  } catch {
+    throw new Error("Invalid message response");
+  }
+
+  // Defensive ordering: the route sorts ascending by timestamp then id; keep
+  // the same deterministic order here so the UI is oldest-to-newest regardless
+  // of provider quirks.
+  messages.sort(
+    (a, b) =>
+      new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime() ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+
+  const oldest = messages[0];
+  const nextBefore =
+    raw.length === MESSAGE_PAGE_SIZE && oldest ? oldest.timestamp : null;
+
+  return { messages, nextBefore };
 }

@@ -2,16 +2,18 @@
 
 Browser-first Iris messaging client — COD-517 pilot.
 
-Expo 57 / expo-router 57 / react-native-web. Displays authenticated threads from an Iris instance. Messages/send/contacts (COD-518) are deferred and not stubbed here.
+Expo 57 / expo-router 57 / react-native-web. Displays authenticated threads from an Iris instance and opens a thread to read its messages (IRISC-14). Sending, live updates and contacts remain separate tickets.
 
 ## What this is
 
-A read-only threads list that:
+A read-only threads list plus thread view that:
 - Talks to Iris only through the tailnet gateway: same origin `/api` on web, the configured gateway URL on native
 - Holds no Iris token anywhere in the client — the gateway adds the server-side bearer
 - Lists threads with provider, title, unread count, and date
 - Paginates via explicit Load More (cursor-based, tie-safe)
-- Surfaces loading / empty / error / retry states
+- Opens a thread from a pressable row at `/threads/[id]` and shows its messages oldest-to-newest
+- Loads earlier messages through Iris's exclusive `before` timestamp cursor, preserving the visible window on failure
+- Surfaces loading / empty / error / retry states on both screens
 - On 403 (gateway refuses the device): explains the tailnet-account mismatch and offers Retry
 - On 401 (gateway cannot reach Iris): shows a generic "Iris rejected the gateway" error
 
@@ -109,6 +111,8 @@ The exported client calls same-origin `/api`, so no cross-origin request (and no
 Thread fields used: `id` (UUID, mandatory), `source` (mandatory), `last_message_at` (RFC-3339, mandatory), `provider_instance` (optional), `title` (optional), `unread_count` (optional).
 
 Pagination cursor format: `last_message_at|source|id` (tie-safe per API contract).
+
+Message fields used: `id` and `thread_id` (UUID, mandatory), `source` (mandatory), `sender.id` (mandatory contact), `body` (mandatory string), `timestamp` (RFC-3339, mandatory), `sender.display_name` / `sender.source_id` (optional), `is_outbound` and `kind` (optional). Earlier pages use `before` (exclusive RFC-3339 timestamp); Iris has no message cursor.
 
 ## Audit blockers and acceptance boundary
 
