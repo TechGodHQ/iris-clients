@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { ActivityIndicator, Platform, StyleSheet, View } from "react-native";
 import GatewaySettingsScreen from "../src/components/GatewaySettingsScreen";
 import ThreadsScreen from "../src/components/ThreadsScreen";
+import ContactsScreen from "../src/components/ContactsScreen";
 import type { IrisThread } from "../src/types/thread";
 import {
   buildTimeGatewayUrl,
@@ -23,6 +24,8 @@ export default function Index() {
   const [ready, setReady] = React.useState(!native);
   const [gatewayUrl, setGatewayUrl] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  // Simple in-place navigation between the two main screens (IRISC-15).
+  const [view, setView] = React.useState<"threads" | "contacts">("threads");
 
   const handleOpenThread = React.useCallback(
     (thread: IrisThread) => {
@@ -76,10 +79,20 @@ export default function Index() {
     );
   }
 
+  if (view === "contacts") {
+    return (
+      <ContactsScreen
+        key={gatewayUrl ?? "web"}
+        onOpenThreads={() => setView("threads")}
+      />
+    );
+  }
+
   return (
     <ThreadsScreen
       key={gatewayUrl ?? "web"}
       onOpenThread={handleOpenThread}
+      onOpenContacts={() => setView("contacts")}
       onOpenSettings={native ? () => setSettingsOpen(true) : undefined}
     />
   );

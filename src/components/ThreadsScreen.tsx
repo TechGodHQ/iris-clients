@@ -14,6 +14,8 @@ import type { IrisThread } from "../types/thread";
 interface Props {
   /** Opens the thread route for a pressed row. */
   onOpenThread?: (thread: IrisThread) => void;
+  /** Switches to the contacts list. */
+  onOpenContacts?: () => void;
   /** Native only: opens the gateway URL settings screen. */
   onOpenSettings?: () => void;
 }
@@ -86,7 +88,11 @@ function ThreadRow({
   );
 }
 
-export default function ThreadsScreen({ onOpenThread, onOpenSettings }: Props) {
+export default function ThreadsScreen({
+  onOpenThread,
+  onOpenContacts,
+  onOpenSettings,
+}: Props) {
   const { state, load, loadMore } = useThreads();
 
   React.useEffect(() => {
@@ -110,17 +116,30 @@ export default function ThreadsScreen({ onOpenThread, onOpenSettings }: Props) {
         <Text style={styles.headerTitle} accessibilityRole="header">
           Threads
         </Text>
-        {onOpenSettings ? (
-          <TouchableOpacity
-            onPress={onOpenSettings}
-            testID="settings-button"
-            accessibilityRole="button"
-            accessibilityLabel="Gateway settings"
-            style={styles.headerBtn}
-          >
-            <Text style={styles.headerBtnText}>Settings</Text>
-          </TouchableOpacity>
-        ) : null}
+        <View style={styles.headerActions}>
+          {onOpenContacts ? (
+            <TouchableOpacity
+              onPress={onOpenContacts}
+              testID="contacts-button"
+              accessibilityRole="button"
+              accessibilityLabel="Contacts"
+              style={styles.headerBtn}
+            >
+              <Text style={styles.headerBtnText}>Contacts</Text>
+            </TouchableOpacity>
+          ) : null}
+          {onOpenSettings ? (
+            <TouchableOpacity
+              onPress={onOpenSettings}
+              testID="settings-button"
+              accessibilityRole="button"
+              accessibilityLabel="Gateway settings"
+              style={styles.headerBtn}
+            >
+              <Text style={styles.headerBtnText}>Settings</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
       </View>
 
       {/* Loading */}
@@ -219,6 +238,10 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: "700",
     color: "#f8fafc",
+  },
+  headerActions: {
+    flexDirection: "row",
+    gap: 8,
   },
   headerBtn: {
     paddingVertical: 6,

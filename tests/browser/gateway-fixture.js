@@ -23,6 +23,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { THREADS_ALL, pageThreads, parseLimit } = require('./thread-paging');
 const { MESSAGES_BY_THREAD, pageMessages } = require('./message-fixtures');
+const { CONTACTS_ALL, pageContacts } = require('./contact-fixtures');
 
 const PORT = Number(process.env.PORT || 8090);
 const DIST_DIR = path.resolve(process.env.DIST_DIR || 'dist');
@@ -243,6 +244,24 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       sendJson(res, 200, result.threads);
+      return;
+    }
+
+    // /api/contacts pages exactly like Iris `list_contacts`: display_name
+    // (nulls first), source, source_id, id order with a contact-UUID cursor.
+    if (url.pathname === '/api/contacts' && req.method === 'GET') {
+      const cursor = url.searchParams.get('cursor');
+      const limit = parseLimit(url.searchParams.get('limit'));
+      if (limit === 'invalid') {
+        sendJson(res, 400, { error: 'limit must be an unsigned integer' });
+        return;
+      }
+      const result = pageContacts(CONTACTS_ALL, cursor, limit);
+      if (result.status === 400) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, result.contacts);
       return;
     }
 
