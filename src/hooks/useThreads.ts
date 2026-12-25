@@ -59,6 +59,17 @@ export function useThreads() {
   // Bounded memory of applied event ids so a replayed event cannot inflate an
   // unread badge twice.
   const seenEventIdsRef = useRef<string[]>([]);
+  // Event ids that named a thread outside the committed page. They move to
+  // the seen list only once a page-1 refresh that covers them succeeds, so a
+  // refresh suppressed behind an in-flight fetch cannot strand them as
+  // seen-but-unapplied.
+  const pendingEventIdsRef = useRef<string[]>([]);
+  // A page-1 refresh owed because an unknown-thread event, the expired-cursor
+  // reload or a manual Refresh arrived while another fetch was in flight.
+  const pendingRefreshRef = useRef(false);
+  // Refresh implementation referenced from fetch finalizers, which are
+  // declared before it.
+  const performRefreshRef = useRef<() => Promise<void>>(async () => undefined);
 
   const rememberEvent = useCallback((id: string): boolean => {
     const seen = seenEventIdsRef.current;
@@ -67,6 +78,79 @@ export function useThreads() {
     if (seen.length > 500) seen.shift();
     return true;
   }, []);
+
+  /** Park an event for a thread outside the committed page until a refresh. */
+  const queueUnknownEvent = useCallback((id: string) => {
+    if (seenEventIdsRef.current.includes(id)) return;
+    const pending = pendingEventIdsRef.current;
+    if (pending.includes(id)) return;
+    pending.push(id);
+    if (pending.length > 500) pending.shift();
+  }, []);
+
+  const drainPendingRefresh = useCallback(() => {
+    if (!pendingRefreshRef.current || inflightRef.current) return;
+    pendingRefreshRef.current = false;
+    void performRefreshRef.current();
+  }, []);
+
+  /**
+   * Reload the first page without leaving the loaded view (IRISC-10).
+   *
+   * Used by the manual Refresh control, by an event naming a thread that is
+   * not in the loaded page (a new thread) and by the expired-cursor fallback.
+   * A failure keeps the visible rows; the manual control remains available.
+   * When another fetch is in flight the request is queued and drained by that
+   * fetch's finalizer, so a reload is never silently dropped.
+   */
+  const performRefresh = useCallback(async () => {
+    if (inflightRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    inflightRef.current = true;
+    const gen = ++genRef.current;
+    // Events queued before this fetch starts are covered by its snapshot if it
+    // lands. Events arriving while it is in flight are left queued: their own
+    // arrival scheduled the follow-up refresh that covers them.
+    const covering = pendingEventIdsRef.current;
+    pendingEventIdsRef.current = [];
+    try {
+      const page: ThreadPage = await fetchThreadPage();
+      if (genRef.current !== gen) return;
+      for (const id of covering) rememberEvent(id);
+      setState({
+        status: "loaded",
+        threads: page.threads,
+        nextCursor: page.nextCursor,
+        loadMoreError: null,
+      });
+    } catch {
+      // Keep the visible list and its cursor on a silent refresh failure; the
+      // uncovered event ids stay queued for the next successful refresh.
+      if (genRef.current === gen) {
+        pendingEventIdsRef.current = [
+          ...new Set([...covering, ...pendingEventIdsRef.current]),
+        ].slice(-500);
+      }
+    } finally {
+      if (genRef.current === gen) {
+        inflightRef.current = false;
+        drainPendingRefresh();
+      }
+    }
+  }, [rememberEvent, drainPendingRefresh]);
+
+  useEffect(() => {
+    performRefreshRef.current = performRefresh;
+  }, [performRefresh]);
+
+  const refresh = useCallback(async () => {
+    pendingRefreshRef.current = true;
+    if (inflightRef.current) return;
+    pendingRefreshRef.current = false;
+    await performRefresh();
+  }, [performRefresh]);
 
   const load = useCallback(async () => {
     if (inflightRef.current) return;
@@ -86,9 +170,12 @@ export function useThreads() {
       if (genRef.current !== gen) return;
       setState({ status: "error", message: describeLoadError(err) });
     } finally {
-      inflightRef.current = false;
+      if (genRef.current === gen) {
+        inflightRef.current = false;
+        drainPendingRefresh();
+      }
     }
-  }, []);
+  }, [drainPendingRefresh]);
 
   const loadMore = useCallback(async (cursor: string) => {
     if (inflightRef.current) return; // prevent race
@@ -134,68 +221,53 @@ export function useThreads() {
           : prev
       );
     } finally {
-      inflightRef.current = false;
+      if (genRef.current === gen) {
+        inflightRef.current = false;
+        drainPendingRefresh();
+      }
     }
-  }, [state.status]);
+  }, [state.status, drainPendingRefresh]);
 
   const reset = useCallback(() => {
     genRef.current++; // invalidate any in-flight
     inflightRef.current = false;
+    pendingRefreshRef.current = false;
+    pendingEventIdsRef.current = [];
     setState({ status: "idle" });
   }, []);
 
   /**
-   * Reload the first page without leaving the loaded view (IRISC-10).
+   * Apply one live message event to the loaded list (IRISC-10).
    *
-   * Used by the manual Refresh control, by an event naming a thread that is
-   * not in the loaded page (a new thread) and by the expired-cursor fallback.
-   * A failure keeps the visible rows; the manual control remains available.
-   * Before the first successful load this falls back to the normal load.
-   */
-  const refresh = useCallback(async () => {
-    if (stateRef.current.status !== "loaded") {
-      await load();
-      return;
-    }
-    if (inflightRef.current) return;
-    inflightRef.current = true;
-    const gen = ++genRef.current;
-    try {
-      const page: ThreadPage = await fetchThreadPage();
-      if (genRef.current !== gen) return;
-      setState({
-        status: "loaded",
-        threads: page.threads,
-        nextCursor: page.nextCursor,
-        loadMoreError: null,
-      });
-    } catch {
-      // Keep the visible list and its cursor on a silent refresh failure.
-    } finally {
-      if (genRef.current === gen) inflightRef.current = false;
-    }
-  }, [load]);
-
-  /**
-   * Apply one live message event to the loaded list (IRISC-10). Events that
-   * arrive before the first page has loaded are ignored; the load snapshots
-   * the current threads. An unknown thread triggers a silent page-1 refresh
-   * so newly created threads appear without a user-initiated reload.
+   * An event for a thread outside the committed page queues one page-1
+   * refresh, drained when any in-flight fetch settles, so newly created or
+   * page-2 threads are covered without a user-initiated reload. Such an event
+   * id is remembered only when that refresh lands. Events that arrive before
+   * the first page has loaded are treated the same way: the load in flight may
+   * predate them, so a refresh is queued behind it.
+   *
+   * The list update itself is functional, so every event dispatched from one
+   * SSE chunk (reconnect replay or a burst) composes with the previous one
+   * instead of overwriting it from a pre-batch snapshot.
    */
   const applyMessage = useCallback(
     (message: IrisMessage) => {
-      if (!rememberEvent(message.id)) return;
       const current = stateRef.current;
-      if (current.status !== "loaded") return;
-      // The unknown-thread check uses the last committed page; a stale answer
-      // only costs one in-flight-guarded page-1 refresh. The list update
-      // itself is functional, so every event dispatched from one SSE chunk
-      // (reconnect replay or a burst) composes with the previous one instead
-      // of overwriting it from a pre-batch snapshot.
-      if (!current.threads.some((thread) => thread.id === message.threadId)) {
-        void refresh();
+      if (current.status !== "loaded") {
+        queueUnknownEvent(message.id);
+        pendingRefreshRef.current = true;
+        drainPendingRefresh();
         return;
       }
+      // The unknown-thread check uses the last committed page; a stale answer
+      // only costs one queued page-1 refresh.
+      if (!current.threads.some((thread) => thread.id === message.threadId)) {
+        queueUnknownEvent(message.id);
+        pendingRefreshRef.current = true;
+        drainPendingRefresh();
+        return;
+      }
+      if (!rememberEvent(message.id)) return;
       setState((prev) => {
         if (prev.status !== "loaded") return prev;
         const threads = applyMessageToThreadList(prev.threads, message);
@@ -203,7 +275,7 @@ export function useThreads() {
         return { ...prev, threads };
       });
     },
-    [refresh, rememberEvent]
+    [drainPendingRefresh, queueUnknownEvent, rememberEvent]
   );
 
   return { state, load, loadMore, refresh, applyMessage, reset };

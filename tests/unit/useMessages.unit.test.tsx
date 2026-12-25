@@ -260,6 +260,63 @@ describe("useMessages", () => {
     await act(async () => {
       pending.resolve({ messages: [], nextBefore: null });
       await first;
+      await Promise.resolve();
+    });
+
+    // A duplicate full load is covered by the in-flight page; it is not queued.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("defers the expired-cursor reload until an in-flight earlier page settles", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: LATEST_WINDOW,
+      nextBefore: "cursor",
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const earlierPending = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(earlierPending.promise);
+    let loadEarlierPromise!: Promise<void>;
+    act(() => {
+      loadEarlierPromise = result.current.loadEarlier();
+    });
+
+    // onReload (expired cursor / dropped buffer) while Load earlier is pending.
+    let reloadPromise!: Promise<void>;
+    act(() => {
+      reloadPromise = result.current.load();
+    });
+    // Queued behind the pagination fetch, not silently dropped.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(2);
+
+    const reloaded = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(reloaded.promise);
+    await act(async () => {
+      earlierPending.resolve({ messages: EARLIER_WINDOW, nextBefore: null });
+      await loadEarlierPromise;
+    });
+    await act(async () => {
+      await reloadPromise;
+    });
+    // The deferred full reload ran once the earlier page settled.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(3);
+    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(THREAD_ID);
+    expect(result.current.state).toEqual({ status: "loading" });
+
+    await act(async () => {
+      reloaded.resolve({ messages: LATEST_WINDOW, nextBefore: "cursor" });
+      await reloaded.promise;
+      await Promise.resolve();
+    });
+
+    expect(result.current.state).toEqual({
+      status: "loaded",
+      messages: LATEST_WINDOW,
+      nextBefore: "cursor",
+      loadEarlierError: null,
     });
   });
 

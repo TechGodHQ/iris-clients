@@ -209,4 +209,229 @@ describe("useThreads live events (IRISC-10)", () => {
       THREAD_A,
     ]);
   });
+
+  it("queues a page-1 refresh for a new thread event during an in-flight loadMore", async () => {
+    const { result } = renderHook(() => useThreads());
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [thread(THREAD_A, "2026-12-25T06:00:00.000Z")],
+      nextCursor: "cursor-2",
+    });
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const page2 = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(page2.promise);
+    let loadMorePromise!: Promise<void>;
+    act(() => {
+      loadMorePromise = result.current.loadMore("cursor-2");
+    });
+
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_C, "2026-12-25T06:05:00.000Z", "msg-c-live")
+      );
+    });
+    // The refresh is queued behind the pending page, not dropped.
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(2);
+
+    const refreshed = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(refreshed.promise);
+    await act(async () => {
+      page2.resolve({
+        threads: [thread(THREAD_B, "2026-12-25T05:00:00.000Z")],
+        nextCursor: null,
+      });
+      await loadMorePromise;
+    });
+    // The deferred page-1 refresh ran after the page-2 fetch settled.
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(3);
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith();
+
+    await act(async () => {
+      refreshed.resolve({
+        threads: [
+          thread(THREAD_C, "2026-12-25T06:05:00.000Z", 1),
+          thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+        ],
+        nextCursor: null,
+      });
+      await refreshed.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads.map((t) => t.id)).toEqual([
+      THREAD_C,
+      THREAD_A,
+    ]);
+
+    // The queued event id is covered once the refresh lands: a replay is a no-op.
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_C, "2026-12-25T06:05:00.000Z", "msg-c-live")
+      );
+    });
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a live event for a page-2 thread through an in-flight loadMore", async () => {
+    const { result } = renderHook(() => useThreads());
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [thread(THREAD_A, "2026-12-25T06:00:00.000Z")],
+      nextCursor: "cursor-2",
+    });
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const page2 = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(page2.promise);
+    let loadMorePromise!: Promise<void>;
+    act(() => {
+      loadMorePromise = result.current.loadMore("cursor-2");
+    });
+
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_B, "2026-12-25T06:10:00.000Z", "msg-b-live")
+      );
+    });
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(2);
+
+    const refreshed = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(refreshed.promise);
+    await act(async () => {
+      // The page-2 copy of B is stale; the queued refresh must win.
+      page2.resolve({
+        threads: [thread(THREAD_B, "2026-12-25T05:00:00.000Z")],
+        nextCursor: null,
+      });
+      await loadMorePromise;
+    });
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      refreshed.resolve({
+        threads: [
+          thread(THREAD_B, "2026-12-25T06:10:00.000Z", 1),
+          thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+        ],
+        nextCursor: null,
+      });
+      await refreshed.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads[0]).toMatchObject({
+      id: THREAD_B,
+      unread_count: 1,
+      last_message_at: "2026-12-25T06:10:00.000Z",
+    });
+  });
+
+  it("defers the expired-cursor reload until an in-flight loadMore settles", async () => {
+    const { result } = renderHook(() => useThreads());
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [thread(THREAD_A, "2026-12-25T06:00:00.000Z")],
+      nextCursor: "cursor-2",
+    });
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const page2 = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(page2.promise);
+    let loadMorePromise!: Promise<void>;
+    act(() => {
+      loadMorePromise = result.current.loadMore("cursor-2");
+    });
+
+    // onReload (expired cursor) while the page-2 fetch is pending.
+    let reloadPromise!: Promise<void>;
+    act(() => {
+      reloadPromise = result.current.refresh();
+    });
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(2);
+
+    const refreshed = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(refreshed.promise);
+    await act(async () => {
+      page2.resolve({
+        threads: [thread(THREAD_B, "2026-12-25T05:00:00.000Z")],
+        nextCursor: null,
+      });
+      await loadMorePromise;
+    });
+    await act(async () => {
+      await reloadPromise;
+    });
+    // The reload was not silently skipped: it ran once the page settled.
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(3);
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith();
+
+    await act(async () => {
+      refreshed.resolve({
+        threads: [
+          thread(THREAD_C, "2026-12-25T06:05:00.000Z"),
+          thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+        ],
+        nextCursor: null,
+      });
+      await refreshed.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads.map((t) => t.id)).toEqual([
+      THREAD_C,
+      THREAD_A,
+    ]);
+  });
+
+  it("refreshes after the initial load when an event arrives while it is pending", async () => {
+    const { result } = renderHook(() => useThreads());
+    const initial = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(initial.promise);
+    let loadPromise!: Promise<void>;
+    act(() => {
+      loadPromise = result.current.load();
+    });
+
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_C, "2026-12-25T06:05:00.000Z", "msg-c-initial")
+      );
+    });
+
+    const refreshed = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(refreshed.promise);
+    await act(async () => {
+      initial.resolve({
+        threads: [thread(THREAD_A, "2026-12-25T06:00:00.000Z")],
+        nextCursor: null,
+      });
+      await loadPromise;
+    });
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      refreshed.resolve({
+        threads: [
+          thread(THREAD_C, "2026-12-25T06:05:00.000Z", 1),
+          thread(THREAD_A, "2026-12-25T06:00:00.000Z"),
+        ],
+        nextCursor: null,
+      });
+      await refreshed.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads.map((t) => t.id)).toEqual([
+      THREAD_C,
+      THREAD_A,
+    ]);
+  });
 });

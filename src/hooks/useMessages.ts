@@ -8,7 +8,7 @@
  * Messages are displayed oldest-to-newest. Earlier pages are requested with
  * Iris's exclusive `before` timestamp cursor and prepended, deduplicated by id.
  */
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import {
   fetchMessagePage,
   sendThreadMessage,
@@ -84,13 +84,38 @@ export function useMessages(threadId: string) {
   const genRef = useRef(0);
   // In-flight guard: true while any fetch is running.
   const inflightRef = useRef(false);
+  // Which fetch owns the in-flight slot: a reload may be safely dropped behind
+  // another full load (same page), but must be deferred behind a pagination
+  // fetch so an expired-cursor reload is never silently skipped.
+  const inflightKindRef = useRef<"load" | "loadEarlier" | null>(null);
+  // A full reload owed because onReload (expired cursor / dropped buffer)
+  // arrived while an earlier-page fetch was in flight.
+  const pendingReloadRef = useRef(false);
+  // The reload implementation is referenced from fetch finalizers, which are
+  // declared before it.
+  const loadRef = useRef<() => Promise<void>>(async () => undefined);
   // Separate in-flight guard for sends; a double tap must issue one request.
   const sendInflightRef = useRef(false);
 
+  const drainPendingReload = useCallback(() => {
+    if (!pendingReloadRef.current || inflightRef.current) return;
+    pendingReloadRef.current = false;
+    void loadRef.current();
+  }, []);
+
   const load = useCallback(async () => {
     if (!threadId) return;
-    if (inflightRef.current) return;
+    if (inflightRef.current) {
+      // A full load already in flight returns the same first page, so a
+      // duplicate request is dropped. A pagination fetch does not, so queue
+      // the reload for its finalizer.
+      if (inflightKindRef.current === "loadEarlier") {
+        pendingReloadRef.current = true;
+      }
+      return;
+    }
     inflightRef.current = true;
+    inflightKindRef.current = "load";
     const gen = ++genRef.current;
     setState({ status: "loading" });
     try {
@@ -106,9 +131,17 @@ export function useMessages(threadId: string) {
       if (genRef.current !== gen) return;
       setState({ status: "error", message: describeMessageError(err) });
     } finally {
-      if (genRef.current === gen) inflightRef.current = false;
+      if (genRef.current === gen) {
+        inflightRef.current = false;
+        inflightKindRef.current = null;
+        drainPendingReload();
+      }
     }
-  }, [threadId]);
+  }, [threadId, drainPendingReload]);
+
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   const loadEarlier = useCallback(async () => {
     if (inflightRef.current) return; // prevent race
@@ -116,6 +149,7 @@ export function useMessages(threadId: string) {
     if (!state.nextBefore) return;
     const before = state.nextBefore;
     inflightRef.current = true;
+    inflightKindRef.current = "loadEarlier";
     const gen = genRef.current;
     // Optimistically keep the loaded state; clear the inline earlier-page
     // error. Functional so a live message that landed since the last render
@@ -151,13 +185,19 @@ export function useMessages(threadId: string) {
           : prev
       );
     } finally {
-      if (genRef.current === gen) inflightRef.current = false;
+      if (genRef.current === gen) {
+        inflightRef.current = false;
+        inflightKindRef.current = null;
+        drainPendingReload();
+      }
     }
-  }, [state, threadId]);
+  }, [state, threadId, drainPendingReload]);
 
   const reset = useCallback(() => {
     genRef.current++; // invalidate any in-flight response
     inflightRef.current = false;
+    inflightKindRef.current = null;
+    pendingReloadRef.current = false;
     sendInflightRef.current = false;
     setSendStatus("idle");
     setSendError(null);
