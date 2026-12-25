@@ -11,7 +11,11 @@ import {
   GENERIC_MESSAGES_ERROR,
   GENERIC_EARLIER_ERROR,
   GENERIC_SEND_ERROR,
+  SEND_THREAD_NOT_FOUND_MESSAGE,
+  SEND_SERVER_ERROR_MESSAGE,
+  SEND_NETWORK_ERROR_MESSAGE,
 } from "../../src/hooks/useMessages";
+import { GATEWAY_REJECTED_MESSAGE } from "../../src/hooks/useThreads";
 import {
   fetchMessagePage,
   sendThreadMessage,
@@ -491,6 +495,80 @@ describe("useMessages", () => {
 
       expect(result.current.sendError).toContain("isn't allowed");
       expect(result.current.sendError).toContain("tailnet");
+    });
+
+    it("maps a 404 send failure to the thread-or-recipient message", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      const { ApiError: MockApiError } = jest.requireMock(
+        "../../src/lib/iris-api"
+      ) as { ApiError: new (status: number) => Error };
+      mockSendThreadMessage.mockRejectedValueOnce(new MockApiError(404));
+
+      let ok = true;
+      await act(async () => {
+        ok = await result.current.send("no such thread");
+      });
+
+      expect(ok).toBe(false);
+      expect(result.current.sendError).toBe(SEND_THREAD_NOT_FOUND_MESSAGE);
+      // The visible window is preserved; the draft stays with the screen.
+      if (result.current.state.status !== "loaded") throw new Error("not loaded");
+      expect(result.current.state.messages).toEqual(LATEST_WINDOW);
+    });
+
+    it("maps a 5xx send failure to the Iris-server message", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      const { ApiError: MockApiError } = jest.requireMock(
+        "../../src/lib/iris-api"
+      ) as { ApiError: new (status: number) => Error };
+
+      for (const status of [500, 503]) {
+        mockSendThreadMessage.mockRejectedValueOnce(new MockApiError(status));
+        await act(async () => {
+          await result.current.send("server trouble");
+        });
+        expect(result.current.sendError).toBe(SEND_SERVER_ERROR_MESSAGE);
+      }
+    });
+
+    it("maps a 401 send failure to the gateway-rejected message", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      const { ApiError: MockApiError } = jest.requireMock(
+        "../../src/lib/iris-api"
+      ) as { ApiError: new (status: number) => Error };
+      mockSendThreadMessage.mockRejectedValueOnce(new MockApiError(401));
+
+      await act(async () => {
+        await result.current.send("rejected");
+      });
+
+      expect(result.current.sendError).toBe(GATEWAY_REJECTED_MESSAGE);
+    });
+
+    it("maps a network failure to the Iris-unreachable message", async () => {
+      const { result } = renderHook(() => useMessages(THREAD_ID));
+      await loadWindow(result);
+
+      // fetch rejects with a TypeError when there is no HTTP response at all.
+      mockSendThreadMessage.mockRejectedValueOnce(
+        new TypeError("Network request failed")
+      );
+
+      let ok = true;
+      await act(async () => {
+        ok = await result.current.send("offline");
+      });
+
+      expect(ok).toBe(false);
+      expect(result.current.sendError).toBe(SEND_NETWORK_ERROR_MESSAGE);
+      if (result.current.state.status !== "loaded") throw new Error("not loaded");
+      expect(result.current.state.messages).toEqual(LATEST_WINDOW);
     });
 
     it("appends the first message to an empty thread", async () => {

@@ -189,6 +189,64 @@ test.describe("Thread view", () => {
     });
   });
 
+  test("a failed send names the mapped cause and keeps the text until retry succeeds", async ({
+    page,
+    request,
+  }) => {
+    await gotoAllowed(page);
+    await expect(page.locator('[data-testid="threads-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+
+    const thread = THREADS_ALL[0];
+    await page.locator(`[data-testid="thread-row-${thread.id}"]`).click();
+    await expect(page.locator('[data-testid="messages-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+
+    const compose = page.locator('[data-testid="compose-input"]');
+    const sendError = page.locator('[data-testid="send-error"]');
+    const draft = "Reply that needs a cause";
+
+    // Iris 404: thread gone or no reply recipient — specific local text, no
+    // remote body, and the typed text stays for retry.
+    await request.post(`${BASE}/__fixture/send-scenario`, {
+      data: { status: 404 },
+    });
+    await compose.fill(draft);
+    await page.locator('[data-testid="send-button"]').click();
+    await expect(sendError).toHaveText(
+      "Iris couldn't find this thread or a reply recipient. Refresh and try again."
+    );
+    await expect(compose).toHaveValue(draft);
+    await expect(
+      page
+        .locator('[data-testid="messages-list"]')
+        .getByText(draft, { exact: true })
+    ).toHaveCount(0);
+
+    // Iris 5xx: a different specific message; the draft is still kept.
+    await request.post(`${BASE}/__fixture/send-scenario`, {
+      data: { status: 503 },
+    });
+    await page.locator('[data-testid="send-button"]').click();
+    await expect(sendError).toHaveText(
+      "Iris couldn't accept the message right now. Try again in a moment."
+    );
+    await expect(compose).toHaveValue(draft);
+
+    // Clearing the fixture failure sends the kept draft and clears both.
+    await request.post(`${BASE}/__fixture/send-scenario`, { data: {} });
+    await page.locator('[data-testid="send-button"]').click();
+    await expect(
+      page
+        .locator('[data-testid="messages-list"]')
+        .getByText(draft, { exact: true })
+    ).toBeVisible({ timeout: 10000 });
+    await expect(compose).toHaveValue("");
+    await expect(sendError).toHaveCount(0);
+  });
+
   test("a failed send keeps the typed text for retry", async ({ page, request }) => {
     await gotoAllowed(page);
     await expect(page.locator('[data-testid="threads-list"]')).toBeVisible({

@@ -36,6 +36,15 @@ export type MessagesState =
 export const GENERIC_MESSAGES_ERROR = "Failed to load messages";
 export const GENERIC_EARLIER_ERROR = "Failed to load earlier messages";
 export const GENERIC_SEND_ERROR = "Failed to send message";
+/** Iris 404 on send: the thread is gone or has no reply recipient. */
+export const SEND_THREAD_NOT_FOUND_MESSAGE =
+  "Iris couldn't find this thread or a reply recipient. Refresh and try again.";
+/** Iris 5xx on send: the provider failed while accepting the message. */
+export const SEND_SERVER_ERROR_MESSAGE =
+  "Iris couldn't accept the message right now. Try again in a moment.";
+/** No HTTP response at all: fetch rejected before Iris answered. */
+export const SEND_NETWORK_ERROR_MESSAGE =
+  "Can't reach Iris. Check your connection and try again.";
 
 export function describeMessageError(err: unknown): string {
   if (err instanceof ApiError) {
@@ -57,7 +66,14 @@ export function describeSendError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 403) return DEVICE_NOT_ALLOWED_MESSAGE;
     if (err.status === 401) return GATEWAY_REJECTED_MESSAGE;
+    if (err.status === 404) return SEND_THREAD_NOT_FOUND_MESSAGE;
+    if (err.status >= 500 && err.status <= 599) {
+      return SEND_SERVER_ERROR_MESSAGE;
+    }
   }
+  // fetch rejects with a TypeError when no HTTP response exists (offline,
+  // DNS failure, connection reset) — distinct from Iris answering an error.
+  if (err instanceof TypeError) return SEND_NETWORK_ERROR_MESSAGE;
   return GENERIC_SEND_ERROR;
 }
 
