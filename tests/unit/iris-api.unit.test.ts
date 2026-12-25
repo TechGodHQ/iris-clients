@@ -7,7 +7,9 @@
 import {
   fetchMessagePage,
   fetchThreadPage,
+  fetchContactPage,
   sendThreadMessage,
+  CONTACT_PAGE_SIZE,
   MESSAGE_PAGE_SIZE,
   PAGE_SIZE,
 } from "../../src/lib/iris-api";
@@ -20,13 +22,21 @@ import {
   THREADS_PAGE2,
   TIE_TIMESTAMP,
 } from "../browser/thread-paging";
+import {
+  pageContacts,
+  CONTACTS_ALL,
+  CONTACTS_PAGE1,
+  CONTACTS_PAGE2,
+} from "../browser/contact-fixtures";
 
 const mockListThreads = jest.fn();
 const mockListMessages = jest.fn();
+const mockListContacts = jest.fn();
 const mockSendMessage = jest.fn();
 const mockIrisClient = jest.fn().mockImplementation(() => ({
   listThreads: mockListThreads,
   listMessages: mockListMessages,
+  listContacts: mockListContacts,
   sendMessage: mockSendMessage,
 }));
 
@@ -448,5 +458,139 @@ describe("sendThreadMessage", () => {
     await expect(sendThreadMessage(THREAD_UUID, "hello")).rejects.toMatchObject({
       status: 500,
     });
+  });
+});
+
+/**
+ * IRISC-15: contacts use the SDK's listContacts with Iris's contact-ID cursor;
+ * the guard rejects malformed records rather than returning a partial page.
+ */
+describe("fetchContactPage", () => {
+  beforeEach(() => {
+    setGatewayUrlOverride(GATEWAY);
+    mockListContacts.mockReset();
+    mockIrisClient.mockClear();
+  });
+  afterEach(() => setGatewayUrlOverride(null));
+
+  it("throws when no gateway is configured", async () => {
+    setGatewayUrlOverride(null);
+    process.env.EXPO_PUBLIC_GATEWAY_URL = "";
+    await expect(fetchContactPage()).rejects.toThrow("Gateway URL is not configured");
+  });
+
+  it("builds the SDK client with the gateway /api base and no token", async () => {
+    mockListContacts.mockResolvedValue([]);
+    await fetchContactPage();
+    expect(mockIrisClient).toHaveBeenCalledTimes(1);
+    const options = mockIrisClient.mock.calls[0][0] as Record<string, unknown>;
+    expect(options).toEqual({ baseUrl: API_BASE });
+    expect("token" in options).toBe(false);
+  });
+
+  it("calls listContacts with limit=CONTACT_PAGE_SIZE and no cursor on the first page", async () => {
+    mockListContacts.mockResolvedValue([]);
+    await fetchContactPage();
+    expect(mockListContacts).toHaveBeenCalledWith({ limit: CONTACT_PAGE_SIZE });
+  });
+
+  it("calls listContacts with the contact-ID cursor when provided", async () => {
+    mockListContacts.mockResolvedValue([]);
+    const cursor = CONTACTS_PAGE1[0].id;
+    await fetchContactPage(cursor);
+    expect(mockListContacts).toHaveBeenCalledWith({
+      limit: CONTACT_PAGE_SIZE,
+      cursor,
+    });
+  });
+
+  it("returns refined contacts from valid records", async () => {
+    mockListContacts.mockResolvedValue([CONTACTS_PAGE1[0]]);
+    const page = await fetchContactPage();
+    expect(page.contacts).toHaveLength(1);
+    expect(page.contacts[0].id).toBe(CONTACTS_PAGE1[0].id);
+    expect(page.contacts[0].displayName).toBe(CONTACTS_PAGE1[0].display_name);
+  });
+
+  it("rejects malformed records without claiming a partial successful page", async () => {
+    const bad = { ...CONTACTS_PAGE1[0] } as Record<string, unknown>;
+    delete bad.source_id;
+    mockListContacts.mockResolvedValue([bad, CONTACTS_PAGE1[1]]);
+    await expect(fetchContactPage()).rejects.toThrow("Invalid contact response");
+  });
+
+  it("rejects a non-array response with a non-sensitive error", async () => {
+    mockListContacts.mockResolvedValue({ error: "private fixture content" });
+    await expect(fetchContactPage()).rejects.toThrow("Invalid contact response");
+  });
+
+  it("returns nextCursor=null on a short page", async () => {
+    mockListContacts.mockResolvedValue([CONTACTS_PAGE1[0]]);
+    const page = await fetchContactPage();
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it("returns the last contact id as nextCursor on a full page", async () => {
+    mockListContacts.mockResolvedValue(CONTACTS_PAGE1);
+    const page = await fetchContactPage();
+    expect(page.contacts).toHaveLength(CONTACT_PAGE_SIZE);
+    expect(page.nextCursor).toBe(CONTACTS_PAGE1[CONTACTS_PAGE1.length - 1].id);
+  });
+
+  it("propagates ApiError 403 from listContacts", async () => {
+    const { ApiError } = jest.requireMock("@techgod/iris-client");
+    mockListContacts.mockRejectedValue(new ApiError(403, { error: "forbidden" }));
+    await expect(fetchContactPage()).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+/**
+ * IRISC-15: the emitted contact-ID cursor round-trips through the fixture
+ * pager exactly the way Iris's HTTP route pages contacts, and malformed or
+ * unknown UUID cursors are rejected with 400.
+ */
+describe("fixture contacts cursor contract (IRISC-15)", () => {
+  beforeEach(() => setGatewayUrlOverride(GATEWAY));
+  afterEach(() => setGatewayUrlOverride(null));
+
+  it("emitted cursor pages the fixture to the neighbouring window", async () => {
+    mockListContacts.mockResolvedValue(CONTACTS_PAGE1);
+    const page1 = await fetchContactPage();
+    expect(page1.nextCursor).not.toBeNull();
+    const cursor = page1.nextCursor as string;
+
+    const page2 = pageContacts(CONTACTS_ALL, cursor, CONTACT_PAGE_SIZE);
+    expect(page2.status).toBe(200);
+    if (page2.status !== 200) throw new Error("expected an accepted cursor");
+    expect(page2.contacts.map((c) => c.id)).toEqual(CONTACTS_PAGE2.map((c) => c.id));
+
+    const ids = [
+      ...page1.contacts.map((c) => c.id),
+      ...page2.contacts.map((c) => c.id),
+    ];
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(CONTACTS_ALL.map((c) => c.id));
+  });
+
+  it("rejects malformed and unknown-id cursors with 400", async () => {
+    const cases = [
+      "not-a-uuid",
+      "550e8400-e29b-41d4-a716-0000000000ff", // well-formed, not a fixture contact
+    ];
+    for (const cursor of cases) {
+      const result = pageContacts(CONTACTS_ALL, cursor, CONTACT_PAGE_SIZE);
+      expect(result.status).toBe(400);
+    }
+  });
+
+  it("orders contacts by display_name (nulls first), source, source_id, id", () => {
+    const names = CONTACTS_ALL.map((c) => c.display_name);
+    expect(names[0]).toBeNull();
+    const seen = names.slice(1);
+    const sorted = [...seen].sort();
+    expect(seen).toEqual(sorted);
+    // The two contacts sharing "Shared Team" tie-break by source: gmail before imap.
+    const shared = CONTACTS_ALL.filter((c) => c.display_name === "Shared Team");
+    expect(shared.map((c) => c.source)).toEqual(["gmail", "imap"]);
   });
 });

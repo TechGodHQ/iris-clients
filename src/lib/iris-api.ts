@@ -9,11 +9,13 @@ import { IrisClient, ApiError } from "@techgod/iris-client";
 import { apiBaseUrl } from "./gateway";
 import { refineThread, type IrisThread } from "../types/thread";
 import { refineMessage, type IrisMessage } from "../types/message";
+import { refineContact, type IrisContact } from "../types/contact";
 
 export { ApiError };
 
 export const PAGE_SIZE = 20;
 export const MESSAGE_PAGE_SIZE = 20;
+export const CONTACT_PAGE_SIZE = 20;
 
 export interface ThreadPage {
   threads: IrisThread[];
@@ -25,6 +27,13 @@ export interface MessagePage {
   messages: IrisMessage[];
   /** Exclusive `before` cursor for the previous window, or null when the start is reached. */
   nextBefore: string | null;
+}
+
+export interface ContactPage {
+  /** Contacts in Iris order: display_name, then source, source_id and id. */
+  contacts: IrisContact[];
+  /** Contact-ID cursor for the next window, or null when the list is complete. */
+  nextCursor: string | null;
 }
 
 function makeClient(): IrisClient {
@@ -121,4 +130,36 @@ export async function sendThreadMessage(
   } catch {
     throw new Error("Invalid sent message response");
   }
+}
+
+/**
+ * Fetch one window of contacts through the generated SDK (IRISC-15).
+ *
+ * Iris orders contacts by display_name (nulls first), then source, source_id
+ * and id, and pages them with a contact-ID cursor ("returns contacts after
+ * this ID in deterministic sort order"). A full page means there may be more,
+ * so the window's last id is the next cursor.
+ */
+export async function fetchContactPage(cursor?: string): Promise<ContactPage> {
+  const client = makeClient();
+  const params = cursor
+    ? { limit: CONTACT_PAGE_SIZE, cursor }
+    : { limit: CONTACT_PAGE_SIZE };
+  const raw = await client.listContacts(params);
+
+  // A malformed record must not turn an incomplete response into a successful page.
+  // The generic error prevents remote content from entering UI diagnostics.
+  if (!Array.isArray(raw)) throw new Error("Invalid contact response");
+  let contacts: IrisContact[];
+  try {
+    contacts = raw.map(refineContact);
+  } catch {
+    throw new Error("Invalid contact response");
+  }
+
+  const last = contacts[contacts.length - 1];
+  const nextCursor =
+    raw.length === CONTACT_PAGE_SIZE && last ? last.id : null;
+
+  return { contacts, nextCursor };
 }
