@@ -2,7 +2,7 @@
 
 Browser-first Iris messaging client — COD-517 pilot.
 
-Expo 57 / expo-router 57 / react-native-web. Displays authenticated threads from an Iris instance, opens a thread to read its messages (IRISC-14) and sends text messages from the thread view (IRISC-9). Live updates and contacts remain separate tickets.
+Expo 58 / expo-router 58 / react-native-web. Displays authenticated threads from an Iris instance, opens a thread to read its messages (IRISC-14) and sends text messages from the thread view (IRISC-9). Live updates and contacts remain separate tickets.
 
 ## What this is
 
@@ -117,11 +117,9 @@ Message fields used: `id` and `thread_id` (UUID, mandatory), `source` (mandatory
 
 ## Audit blockers and acceptance boundary
 
-After the IRISC-24 remediation, the measured `npm audit --package-lock-only --omit=dev` result at this change is **0 findings: 0 high, 0 moderate, 0 critical**. The pre-change lockfile at `455eafae` measured **3 high** (`expo-router`, `query-string`, `decode-uri-component`); after the earlier IRISC-21 scoped `@expo/fingerprint` `minimatch` override (resolved to `11.0.22`) the baseline was 3 high, and the pre-IRISC-21 lockfile measured 6 findings (3 high, 3 moderate). Counts are literal command output at this commit, not a promise they stay unchanged when advisory data updates.
+After the SDK 58 line move, the measured `npm audit --package-lock-only --omit=dev` result is **0 findings: 0 high, 0 moderate, 0 critical**. The pre-change lockfile at `a4a66947` also measured **0 findings**; the SDK 57 baseline before IRISC-24 measured 3 high, which that remediation cleared. Counts are literal command output at this commit, not a promise they stay unchanged when advisory data updates.
 
-The IRISC-24 fix stays inside the Expo SDK 57 line by removing the last advisory-affected `decode-uri-component` 0.2.2 copy: `package.json` overrides `decode-uri-component` to `0.5.1` (resolved once in the lockfile through `expo-router@57.0.32` -> `query-string@7.1.3`), and the new `patches/query-string+7.1.3.patch` adds the CommonJS interop that binds query-string's `require('decode-uri-component')` namespace to its ESM `.default` before the existing `decodeComponent(value)` call site. `scripts.postinstall = patch-package` applies the patch on every install, so a clean `npm ci` fails rather than silently reverting to the vulnerable `0.2.2` copy if the patch stops applying.
-
-The patch is maintenance debt: it must be re-validated (and regenerated or retired) on every `expo-router` / `query-string` version change, and `package.json` now carries `patch-package` plus the `postinstall` hook for it. Expo SDK-line major upgrades (for example `expo-router` 58.1.2) remain out of scope for this remediation and need their own decision and ticket. An audit-clean dependency graph is **not** production security clearance. CI rejects any critical finding and reports the full audit; its green result is a functional gate, not a clean security audit. Do not blindly apply `npm audit fix --force`: the returned plan includes incompatible major downgrades.
+The earlier IRISC-24 remediation removed the last advisory-affected `decode-uri-component` 0.2.2 copy inside the SDK 57 line by overriding it to `0.5.1` (resolved through `expo-router@57.0.32` -> `query-string@7.1.3`) and adding `patches/query-string+7.1.3.patch` for the CommonJS interop. expo-router 58 no longer depends on query-string: the patch file, the `postinstall` hook and the `patch-package` devDependency are retired, `npm ls decode-uri-component` is empty, and its override was removed. The scoped `@expo/fingerprint` -> `minimatch` `^11.0.19` override remains (resolved to `11.0.23`) and leaves every other minimatch consumer on its upstream version. An audit-clean dependency graph is **not** production security clearance. CI rejects any critical finding and reports the full audit; its green result is a functional gate, not a clean security audit. Do not blindly apply `npm audit fix --force`: the returned plan includes incompatible major downgrades.
 
 Lockfile peer resolution is explicit in `.npmrc` (`legacy-peer-deps=true`) because the initial Expo/Jest peer graph needs it. `expo install --check` and actual browser export/test gates check compatibility; this workaround remains visible rather than a hidden install flag.
 
