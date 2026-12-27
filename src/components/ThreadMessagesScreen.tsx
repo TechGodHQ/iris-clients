@@ -11,6 +11,8 @@ import {
   View,
   Text,
   FlatList,
+  KeyboardAvoidingView,
+  Platform,
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
@@ -27,6 +29,15 @@ interface Props {
   threadTitle?: string | null;
   /** Web route and native header both return to the threads list. */
   onBack?: () => void;
+}
+
+/**
+ * Keyboard avoidance (IRISC-31): pad on iOS, resize on Android — the same
+ * rule the gateway settings screen already uses. Exported so the unit suite
+ * can assert the behaviour the component computes per platform.
+ */
+export function keyboardAvoidingBehavior(os: string): "padding" | "height" {
+  return os === "ios" ? "padding" : "height";
 }
 
 function formatTimestamp(iso: string): string {
@@ -79,6 +90,7 @@ export default function ThreadMessagesScreen({
   const [draft, setDraft] = React.useState("");
   const sending = sendStatus === "sending";
   const canSend = !sending && draft.trim().length > 0;
+  const keyboardBehavior = keyboardAvoidingBehavior(Platform.OS);
 
   React.useEffect(() => {
     load();
@@ -149,123 +161,131 @@ export default function ThreadMessagesScreen({
         </TouchableOpacity>
       </View>
 
-      {/* Loading */}
-      {state.status === "loading" && (
-        <View style={styles.center} testID="messages-loading">
-          <ActivityIndicator size="large" color="#6366f1" />
-          <Text style={styles.loadingText}>Loading messages…</Text>
-        </View>
-      )}
+      {/* Message list and compose bar share one keyboard-aware container so
+          the list shrinks and the composer stays above the keyboard. */}
+      <KeyboardAvoidingView
+        testID="thread-keyboard-avoiding"
+        style={styles.keyboardArea}
+        behavior={keyboardBehavior}
+      >
+          {/* Loading */}
+        {state.status === "loading" && (
+          <View style={styles.center} testID="messages-loading">
+            <ActivityIndicator size="large" color="#6366f1" />
+            <Text style={styles.loadingText}>Loading messages…</Text>
+          </View>
+        )}
 
-      {/* Error (full-page: unauthorized or network) */}
-      {state.status === "error" && (
-        <View style={styles.center} testID="messages-error-view">
-          <Text
-            style={styles.errorText}
-            testID="messages-error-message"
-            accessibilityRole="alert"
-          >
-            {state.message}
-          </Text>
-          <TouchableOpacity
-            style={styles.retryBtn}
-            onPress={handleRetry}
-            testID="messages-retry-button"
-            accessibilityRole="button"
-          >
-            <Text style={styles.retryText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Empty */}
-      {state.status === "loaded" && state.messages.length === 0 && (
-        <View style={styles.center} testID="messages-empty-view">
-          <Text style={styles.emptyText}>No messages in this thread</Text>
-        </View>
-      )}
-
-      {/* Message list — oldest at the top, newest at the bottom. */}
-      {state.status === "loaded" && state.messages.length > 0 && (
-        <FlatList
-          data={state.messages}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <MessageRow message={item} />}
-          testID="messages-list"
-          style={styles.list}
-          initialNumToRender={MESSAGE_PAGE_SIZE}
-          ListHeaderComponent={
-            <>
-              {state.loadEarlierError && (
-                <Text
-                  style={styles.loadEarlierError}
-                  testID="load-earlier-error"
-                  accessibilityRole="alert"
-                >
-                  {state.loadEarlierError}
-                </Text>
-              )}
-              {state.nextBefore ? (
-                <TouchableOpacity
-                  style={styles.loadEarlierBtn}
-                  onPress={handleLoadEarlier}
-                  testID="load-earlier-button"
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.loadEarlierText}>Load earlier messages</Text>
-                </TouchableOpacity>
-              ) : null}
-            </>
-          }
-        />
-      )}
-
-      {/* Compose — text only; the window stays visible on failure. */}
-      {state.status === "loaded" && (
-        <View style={styles.composeBar} testID="compose-bar">
-          {sendError && (
+        {/* Error (full-page: unauthorized or network) */}
+        {state.status === "error" && (
+          <View style={styles.center} testID="messages-error-view">
             <Text
-              style={styles.sendErrorText}
-              testID="send-error"
+              style={styles.errorText}
+              testID="messages-error-message"
               accessibilityRole="alert"
             >
-              {sendError}
+              {state.message}
             </Text>
-          )}
-          <View style={styles.composeRow}>
-            <TextInput
-              style={styles.composeInput}
-              value={draft}
-              onChangeText={setDraft}
-              placeholder="Write a message…"
-              placeholderTextColor="#64748b"
-              multiline
-              editable={!sending}
-              testID="compose-input"
-              accessibilityLabel="Message text"
-            />
             <TouchableOpacity
-              style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}
-              onPress={handleSend}
-              disabled={!canSend}
-              testID="send-button"
+              style={styles.retryBtn}
+              onPress={handleRetry}
+              testID="messages-retry-button"
               accessibilityRole="button"
-              accessibilityLabel="Send message"
-              accessibilityState={{ disabled: !canSend, busy: sending }}
             >
-              {sending ? (
-                <ActivityIndicator
-                  size="small"
-                  color="#fff"
-                  testID="send-progress"
-                />
-              ) : (
-                <Text style={styles.sendText}>Send</Text>
-              )}
+              <Text style={styles.retryText}>Retry</Text>
             </TouchableOpacity>
           </View>
-        </View>
-      )}
+        )}
+
+        {/* Empty */}
+        {state.status === "loaded" && state.messages.length === 0 && (
+          <View style={styles.center} testID="messages-empty-view">
+            <Text style={styles.emptyText}>No messages in this thread</Text>
+          </View>
+        )}
+
+        {/* Message list — oldest at the top, newest at the bottom. */}
+        {state.status === "loaded" && state.messages.length > 0 && (
+          <FlatList
+            data={state.messages}
+            keyExtractor={(item) => item.id}
+            renderItem={({ item }) => <MessageRow message={item} />}
+            testID="messages-list"
+            style={styles.list}
+            initialNumToRender={MESSAGE_PAGE_SIZE}
+            ListHeaderComponent={
+              <>
+                {state.loadEarlierError && (
+                  <Text
+                    style={styles.loadEarlierError}
+                    testID="load-earlier-error"
+                    accessibilityRole="alert"
+                  >
+                    {state.loadEarlierError}
+                  </Text>
+                )}
+                {state.nextBefore ? (
+                  <TouchableOpacity
+                    style={styles.loadEarlierBtn}
+                    onPress={handleLoadEarlier}
+                    testID="load-earlier-button"
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.loadEarlierText}>Load earlier messages</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            }
+          />
+        )}
+
+        {/* Compose — text only; the window stays visible on failure. */}
+        {state.status === "loaded" && (
+          <View style={styles.composeBar} testID="compose-bar">
+            {sendError && (
+              <Text
+                style={styles.sendErrorText}
+                testID="send-error"
+                accessibilityRole="alert"
+              >
+                {sendError}
+              </Text>
+            )}
+            <View style={styles.composeRow}>
+              <TextInput
+                style={styles.composeInput}
+                value={draft}
+                onChangeText={setDraft}
+                placeholder="Write a message…"
+                placeholderTextColor="#64748b"
+                multiline
+                editable={!sending}
+                testID="compose-input"
+                accessibilityLabel="Message text"
+              />
+              <TouchableOpacity
+                style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}
+                onPress={handleSend}
+                disabled={!canSend}
+                testID="send-button"
+                accessibilityRole="button"
+                accessibilityLabel="Send message"
+                accessibilityState={{ disabled: !canSend, busy: sending }}
+              >
+                {sending ? (
+                  <ActivityIndicator
+                    size="small"
+                    color="#fff"
+                    testID="send-progress"
+                  />
+                ) : (
+                  <Text style={styles.sendText}>Send</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -397,6 +417,9 @@ const styles = StyleSheet.create({
     color: "#6366f1",
     fontWeight: "600",
     fontSize: 14,
+  },
+  keyboardArea: {
+    flex: 1,
   },
   list: {
     flex: 1,
