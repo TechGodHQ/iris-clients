@@ -81,6 +81,41 @@ Integration tests: `node --test gateway/test` runs the gateway against a stub Ir
 
 The native settings screen is therefore the only configuration surface: gateway URL only. The web build exposes no configuration or credential UI at all.
 
+## Android APK (GitHub Actions)
+
+The Android app is built in GitHub Actions and installed by hand; there is no
+EAS or app-store path. `.github/workflows/android.yml` runs on every push to
+`main`, on `v*` tags and on manual dispatch. It generates the native project at
+build time (`npx expo prebuild --platform android`; `android/` is not
+committed), builds a signed release APK with Gradle, uploads it as the
+`iris-clients-release-apk` workflow artifact, and — on a `v*` tag — attaches it
+to that GitHub release. `versionCode` is the workflow run number, so each build
+is installable over the previous one. Package name `com.techgodhq.iris`, app
+name "Iris".
+
+Build inputs (repository settings, never committed):
+
+- Secrets `ANDROID_KEYSTORE_BASE64` (base64 of the PKCS12 keystore),
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+  The workflow fails with a named error when any is missing rather than
+  uploading a debug-signed APK.
+- Optional repository variable `IRIS_GATEWAY_URL`, passed as
+  `EXPO_PUBLIC_GATEWAY_URL` (the IRISC-17 build-time gateway URL). When empty,
+  the app starts on its gateway settings screen.
+
+Install on Android: download the APK from the workflow run (or the release
+asset), allow your browser/file manager to install apps from this source
+(Settings → Apps → Special access → Install unknown apps), then open the APK.
+Updates install over the existing app only when they are signed with the same
+release key; the app's stored settings (the gateway URL, held in AsyncStorage)
+survive an update. A build signed with a different key must be uninstalled
+first, which clears the stored settings.
+
+Manual check after installing: launch the app, confirm or enter the tailnet
+gateway URL on the settings screen, and confirm the threads list loads from the
+gateway. Browser fixture acceptance remains the Playwright suite; it does not
+prove native packaging, production auth or deployment.
+
 ## Endpoint URL policy
 
 | Scheme | Host | Allowed? |
