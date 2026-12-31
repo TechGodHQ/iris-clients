@@ -31,6 +31,7 @@
   "devDependencies": {
     "@babel/core": "^7.24.0",
     "@playwright/test": "^1.52.0",
+    "@react-native-community/cli": "20.2.0",
     "@react-native/jest-preset": "0.88.2",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",

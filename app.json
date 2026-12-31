@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Iris Clients",
+    "name": "Iris",
     "slug": "iris-clients",
     "version": "0.1.0",
     "orientation": "portrait",
@@ -14,6 +14,9 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "android": {
+      "package": "com.techgodhq.iris"
     },
     "extra": {
       "gatewayUrl": ""
