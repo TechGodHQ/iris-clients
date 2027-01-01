@@ -50,8 +50,25 @@
     "typescript": "~6.0.3"
   },
   "overrides": {
-    "@expo/fingerprint": {
-      "minimatch": "^11.0.19"
+    "glob": "15.0.20",
+    "minimatch": "^11.0.31",
+    "eslint": {
+      ".": "^9.0.0",
+      "minimatch": "3.1.5"
+    },
+    "eslint-plugin-import": {
+      "minimatch": "3.1.5"
+    },
+    "eslint-plugin-react": {
+      "minimatch": "3.1.5"
+    },
+    "serve-handler": {
+      "minimatch": "3.1.5"
+    },
+    "@react-native/jest-preset": {
+      ".": "0.88.2",
+      "glob": "7.2.3",
+      "minimatch": "^3.0.4"
     }
   },
   "engines": {
