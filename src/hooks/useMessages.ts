@@ -92,7 +92,14 @@ function sortMessages(messages: IrisMessage[]): IrisMessage[] {
   );
 }
 
-export function useMessages(threadId: string) {
+export function useMessages(threadId: string, providerInstance?: string) {
+  // The exact configured instance the open thread belongs to (IRISC-40). It is
+  // sent on load and on reply so a thread id held by two mailboxes is read and
+  // answered through the one that was tapped.
+  const provider =
+    typeof providerInstance === "string" && providerInstance.length > 0
+      ? providerInstance
+      : undefined;
   const [state, setState] = useState<MessagesState>({ status: "idle" });
   const [sendStatus, setSendStatus] = useState<SendStatus>("idle");
   const [sendError, setSendError] = useState<string | null>(null);
@@ -143,7 +150,11 @@ export function useMessages(threadId: string) {
     const gen = ++genRef.current;
     setState({ status: "loading" });
     try {
-      const page: MessagePage = await fetchMessagePage(threadId);
+      const page: MessagePage = await fetchMessagePage(
+        threadId,
+        undefined,
+        provider
+      );
       if (genRef.current !== gen) return; // stale — reset or another load happened
       // Live messages that arrived while this reload was owed or in flight are
       // merged into the reloaded window: the snapshot can predate them and the
@@ -172,7 +183,7 @@ export function useMessages(threadId: string) {
         drainPendingReload();
       }
     }
-  }, [threadId, drainPendingReload]);
+  }, [threadId, provider, drainPendingReload]);
 
   useEffect(() => {
     loadRef.current = load;
@@ -193,7 +204,11 @@ export function useMessages(threadId: string) {
       prev.status === "loaded" ? { ...prev, loadEarlierError: null } : prev
     );
     try {
-      const page: MessagePage = await fetchMessagePage(threadId, before);
+      const page: MessagePage = await fetchMessagePage(
+        threadId,
+        before,
+        provider
+      );
       if (genRef.current !== gen) return;
       // Merge into the committed window rather than the click-time snapshot: a
       // live message applied while this page was in flight has already updated
@@ -226,7 +241,7 @@ export function useMessages(threadId: string) {
         drainPendingReload();
       }
     }
-  }, [state, threadId, drainPendingReload]);
+  }, [state, threadId, provider, drainPendingReload]);
 
   const reset = useCallback(() => {
     genRef.current++; // invalidate any in-flight response
@@ -284,7 +299,7 @@ export function useMessages(threadId: string) {
       setSendStatus("sending");
       setSendError(null);
       try {
-        const sent = await sendThreadMessage(threadId, body);
+        const sent = await sendThreadMessage(threadId, body, provider);
         if (genRef.current !== gen) return false;
         setState((prev) => {
           if (prev.status !== "loaded") return prev;
@@ -305,7 +320,7 @@ export function useMessages(threadId: string) {
         setSendStatus("idle");
       }
     },
-    [threadId]
+    [threadId, provider]
   );
 
   return {

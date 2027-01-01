@@ -51,6 +51,7 @@ function irisMessage(i: number): IrisMessage {
     timestamp: rawMessage(i).timestamp,
     isOutbound: false,
     kind: "text",
+    providerInstance: "pilot@example.invalid",
   };
 }
 

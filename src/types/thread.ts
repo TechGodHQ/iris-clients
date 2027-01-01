@@ -4,7 +4,6 @@
  * records missing them are rejected with a typed error so bad data surfaces
  * before it reaches the UI.
  */
-import type { Thread } from "@techgod/iris-client";
 
 export interface IrisThread {
   id: string;               // UUID - mandatory
@@ -22,7 +21,7 @@ export class ThreadRefinementError extends Error {
   }
 }
 
-export function refineThread(raw: Thread): IrisThread {
+export function refineThread(raw: unknown): IrisThread {
   const r = raw as Record<string, unknown>;
 
   // Mandatory: id

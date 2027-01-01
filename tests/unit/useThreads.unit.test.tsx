@@ -9,6 +9,11 @@
 import { renderHook, act } from "@testing-library/react";
 import { useThreads } from "../../src/hooks/useThreads";
 import { fetchThreadPage } from "../../src/lib/iris-api";
+import {
+  getSelectedSource,
+  resetSelectedSource,
+  setSelectedSource,
+} from "../../src/lib/source-filter";
 import type { ThreadPage } from "../../src/lib/iris-api";
 import type { IrisThread } from "../../src/types/thread";
 import type { IrisMessage } from "../../src/types/message";
@@ -35,12 +40,13 @@ const THREAD_C = "550e8400-e29b-41d4-a716-000000000003";
 function thread(
   id: string,
   lastMessageAt: string,
-  unread = 0
+  unread = 0,
+  providerInstance = "pilot@example.invalid"
 ): IrisThread {
   return {
     id,
     source: "gmail",
-    provider_instance: "pilot@example.invalid",
+    provider_instance: providerInstance,
     title: id,
     last_message_at: lastMessageAt,
     unread_count: unread,
@@ -50,7 +56,8 @@ function thread(
 function message(
   threadId: string,
   timestamp: string,
-  id: string
+  id: string,
+  providerInstance = "pilot@example.invalid"
 ): IrisMessage {
   return {
     id,
@@ -62,6 +69,7 @@ function message(
     timestamp,
     isOutbound: false,
     kind: "text",
+    providerInstance,
   };
 }
 
@@ -246,7 +254,7 @@ describe("useThreads live events (IRISC-10)", () => {
     });
     // The deferred page-1 refresh ran after the page-2 fetch settled.
     expect(mockFetchThreadPage).toHaveBeenCalledTimes(3);
-    expect(mockFetchThreadPage).toHaveBeenLastCalledWith();
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith(undefined, undefined);
 
     await act(async () => {
       refreshed.resolve({
@@ -369,7 +377,7 @@ describe("useThreads live events (IRISC-10)", () => {
     });
     // The reload was not silently skipped: it ran once the page settled.
     expect(mockFetchThreadPage).toHaveBeenCalledTimes(3);
-    expect(mockFetchThreadPage).toHaveBeenLastCalledWith();
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith(undefined, undefined);
 
     await act(async () => {
       refreshed.resolve({
@@ -560,5 +568,122 @@ describe("useThreads live events (IRISC-10)", () => {
       unread_count: 1,
       last_message_at: "2026-12-25T06:10:00.000Z",
     });
+  });
+});
+
+/**
+ * IRISC-40: choosing a source reloads page 1 under that provider_instance and
+ * every later read keeps it; live events from another source never touch a
+ * filtered list.
+ */
+describe("useThreads source filter (IRISC-40)", () => {
+  const WORK = "work@example.invalid";
+  const SHOP = "shop@example.invalid";
+
+  beforeEach(() => resetSelectedSource());
+  afterEach(() => resetSelectedSource());
+
+  it("reloads page 1 with the chosen provider_instance and remembers it", async () => {
+    const { result } = renderHook(() => useThreads());
+    await loadPage(result, [thread(THREAD_A, "2026-12-31T06:00:00.000Z")]);
+
+    const workThread = thread(THREAD_B, "2026-12-31T05:00:00.000Z", 0, WORK);
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [workThread],
+      nextCursor: null,
+    });
+    await act(async () => {
+      result.current.selectSource(WORK);
+    });
+
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith(undefined, WORK);
+    expect(result.current.source).toBe(WORK);
+    expect(getSelectedSource()).toBe(WORK);
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads.map((t) => t.id)).toEqual([THREAD_B]);
+  });
+
+  it("keeps the filter on load more and on refresh", async () => {
+    setSelectedSource(WORK);
+    const { result } = renderHook(() => useThreads());
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [thread(THREAD_A, "2026-12-31T06:00:00.000Z", 0, WORK)],
+      nextCursor: "cursor-2",
+    });
+    await act(async () => {
+      await result.current.load();
+    });
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith(undefined, WORK);
+
+    const page2 = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(page2.promise);
+    act(() => {
+      void result.current.loadMore("cursor-2");
+    });
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith("cursor-2", WORK);
+    await act(async () => {
+      page2.resolve({ threads: [], nextCursor: null });
+      await page2.promise;
+    });
+
+    mockFetchThreadPage.mockResolvedValueOnce({ threads: [], nextCursor: null });
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith(undefined, WORK);
+  });
+
+  it("ignores another source's live event and applies its own", async () => {
+    setSelectedSource(WORK);
+    const { result } = renderHook(() => useThreads());
+    await loadPage(result, [
+      thread(THREAD_A, "2026-12-31T06:00:00.000Z", 1, WORK),
+    ]);
+    const callsBefore = mockFetchThreadPage.mock.calls.length;
+
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_A, "2026-12-31T07:00:00.000Z", "shop-event", SHOP)
+      );
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads[0].unread_count).toBe(1);
+    expect(result.current.state.threads[0].last_message_at).toBe(
+      "2026-12-31T06:00:00.000Z"
+    );
+    // Ignored, not queued: no refresh for another source's event.
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(callsBefore);
+
+    act(() => {
+      result.current.applyMessage(
+        message(THREAD_A, "2026-12-31T08:00:00.000Z", "work-event", WORK)
+      );
+    });
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads[0].unread_count).toBe(2);
+    expect(result.current.state.threads[0].last_message_at).toBe(
+      "2026-12-31T08:00:00.000Z"
+    );
+  });
+
+  it("clears back to All with one selection", async () => {
+    setSelectedSource(WORK);
+    const { result } = renderHook(() => useThreads());
+    await loadPage(result, [
+      thread(THREAD_A, "2026-12-31T06:00:00.000Z", 0, WORK),
+    ]);
+
+    mockFetchThreadPage.mockResolvedValueOnce({
+      threads: [thread(THREAD_A, "2026-12-31T06:00:00.000Z")],
+      nextCursor: null,
+    });
+    await act(async () => {
+      result.current.selectSource(null);
+    });
+
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith(undefined, undefined);
+    expect(result.current.source).toBeNull();
+    expect(getSelectedSource()).toBeNull();
   });
 });

@@ -29,12 +29,15 @@ export default function Index() {
 
   const handleOpenThread = React.useCallback(
     (thread: IrisThread) => {
-      router.push({
-        pathname: "/threads/[id]",
-        params: thread.title
-          ? { id: thread.id, title: thread.title }
-          : { id: thread.id },
-      });
+      // The row's own configured instance travels with the route (IRISC-40),
+      // so a thread id held by two mailboxes opens the one that was tapped —
+      // also when no filter is active.
+      const params: { id: string; title?: string; provider_instance?: string } = {
+        id: thread.id,
+      };
+      if (thread.title) params.title = thread.title;
+      if (thread.provider_instance) params.provider_instance = thread.provider_instance;
+      router.push({ pathname: "/threads/[id]", params });
     },
     [router]
   );

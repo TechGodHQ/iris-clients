@@ -184,8 +184,10 @@ test.describe("Thread view", () => {
     );
     expect(posts).toHaveLength(1);
     expect(posts[0].hasAuthorization).toBe(false);
+    // The open thread carries its own configured instance (IRISC-40).
     expect(JSON.parse(posts[0].body as string)).toEqual({
       body: "Reply from the thread view",
+      provider: thread.provider_instance,
     });
   });
 

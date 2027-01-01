@@ -48,6 +48,7 @@ function message(
     timestamp,
     isOutbound: false,
     kind: "text",
+    providerInstance: "pilot@example.invalid",
     ...overrides,
   };
 }

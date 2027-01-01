@@ -15,10 +15,16 @@ function firstParam(value: string | string[] | undefined): string {
 }
 
 export default function ThreadRoute() {
-  const params = useLocalSearchParams<{ id?: string; title?: string }>();
+  const params = useLocalSearchParams<{
+    id?: string;
+    title?: string;
+    provider_instance?: string;
+  }>();
   const router = useRouter();
   const threadId = firstParam(params.id);
   const threadTitle = firstParam(params.title);
+  // The exact instance the row belonged to (IRISC-40); empty on legacy rows.
+  const providerInstance = firstParam(params.provider_instance);
 
   const handleBack = React.useCallback(() => {
     if (router.canGoBack()) {
@@ -30,9 +36,10 @@ export default function ThreadRoute() {
 
   return (
     <ThreadMessagesScreen
-      key={threadId || "missing"}
+      key={`${providerInstance}:${threadId || "missing"}`}
       threadId={threadId}
       threadTitle={threadTitle || null}
+      providerInstance={providerInstance}
       onBack={handleBack}
     />
   );

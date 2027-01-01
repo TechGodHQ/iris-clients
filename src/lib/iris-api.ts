@@ -10,6 +10,7 @@ import { apiBaseUrl } from "./gateway";
 import { refineThread, type IrisThread } from "../types/thread";
 import { refineMessage, type IrisMessage } from "../types/message";
 import { refineContact, type IrisContact } from "../types/contact";
+import { refineProvider, type IrisProvider } from "../types/provider";
 
 export { ApiError };
 
@@ -40,11 +41,40 @@ function makeClient(): IrisClient {
   return new IrisClient({ baseUrl: apiBaseUrl() });
 }
 
-export async function fetchThreadPage(cursor?: string): Promise<ThreadPage> {
+/**
+ * List every configured provider instance for the source picker (IRISC-40).
+ *
+ * The descriptor carries the exact `provider_instance` id the list and message
+ * routes accept, plus its display name and static provider type. No
+ * credentials or addresses are exposed by Iris here.
+ */
+export async function fetchProviderList(): Promise<IrisProvider[]> {
   const client = makeClient();
-  const params = cursor
-    ? { limit: PAGE_SIZE, cursor }
-    : { limit: PAGE_SIZE };
+  const raw = await client.listProviders();
+
+  if (!Array.isArray(raw)) throw new Error("Invalid provider response");
+  try {
+    return raw.map(refineProvider);
+  } catch {
+    throw new Error("Invalid provider response");
+  }
+}
+
+/**
+ * Fetch one window of threads, optionally scoped to one configured provider
+ * instance (IRISC-40). Iris applies the filter before paging, so the cursor
+ * semantics are unchanged.
+ */
+export async function fetchThreadPage(
+  cursor?: string,
+  providerInstance?: string
+): Promise<ThreadPage> {
+  const client = makeClient();
+  const params: { limit: number; cursor?: string; provider_instance?: string } = {
+    limit: PAGE_SIZE,
+  };
+  if (cursor) params.cursor = cursor;
+  if (providerInstance) params.provider_instance = providerInstance;
   const raw = await client.listThreads(params);
 
   // A malformed record must not turn an incomplete response into a successful page.
@@ -78,12 +108,18 @@ export async function fetchThreadPage(cursor?: string): Promise<ThreadPage> {
  */
 export async function fetchMessagePage(
   threadId: string,
-  before?: string
+  before?: string,
+  providerInstance?: string
 ): Promise<MessagePage> {
   const client = makeClient();
-  const params = before
-    ? { thread_id: threadId, limit: MESSAGE_PAGE_SIZE, before }
-    : { thread_id: threadId, limit: MESSAGE_PAGE_SIZE };
+  const params: {
+    thread_id: string;
+    limit: number;
+    before?: string;
+    provider_instance?: string;
+  } = { thread_id: threadId, limit: MESSAGE_PAGE_SIZE };
+  if (before) params.before = before;
+  if (providerInstance) params.provider_instance = providerInstance;
   const raw = await client.listMessages(params);
 
   // A malformed record must not turn an incomplete response into a successful page.
@@ -115,16 +151,23 @@ export async function fetchMessagePage(
 /**
  * Send one text message to a thread through the generated SDK (IRISC-9).
  *
- * Only the documented `thread_id` and `body` parameters are sent; attachments
- * stay out of scope. The returned opaque Message is validated with the same
- * guard as the list path so malformed provider output never reaches the UI.
+ * `thread_id`, `body` and (since IRISC-40) the exact `provider` instance the
+ * thread belongs to are sent; attachments stay out of scope. The returned
+ * opaque Message is validated with the same guard as the list path so
+ * malformed provider output never reaches the UI.
  */
 export async function sendThreadMessage(
   threadId: string,
-  body: string
+  body: string,
+  providerInstance?: string
 ): Promise<IrisMessage> {
   const client = makeClient();
-  const raw = await client.sendMessage({ thread_id: threadId, body });
+  const params: { thread_id: string; body: string; provider?: string } = {
+    thread_id: threadId,
+    body,
+  };
+  if (providerInstance) params.provider = providerInstance;
+  const raw = await client.sendMessage(params);
   try {
     return refineMessage(raw);
   } catch {
