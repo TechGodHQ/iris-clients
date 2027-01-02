@@ -13,8 +13,8 @@ import {
   providerTypeLabel,
 } from "../../src/lib/provider-groups";
 import {
+  classifyMessageSource,
   getSelectedSource,
-  messageMatchesSource,
   normalizeSource,
   resetSelectedSource,
   setSelectedSource,
@@ -150,24 +150,33 @@ describe("source-filter memory (IRISC-40)", () => {
   });
 });
 
-describe("messageMatchesSource (IRISC-40)", () => {
+describe("classifyMessageSource (IRISC-40)", () => {
   it("accepts every event while unfiltered", () => {
-    expect(messageMatchesSource(message(), null)).toBe(true);
+    expect(classifyMessageSource(message(), null)).toBe("match");
   });
 
   it("accepts only the active instance's events", () => {
+    expect(classifyMessageSource(message(), "work@example.invalid")).toBe(
+      "match"
+    );
     expect(
-      messageMatchesSource(message(), "work@example.invalid")
-    ).toBe(true);
-    expect(
-      messageMatchesSource(message({ providerInstance: "shop@example.invalid" }), "work@example.invalid")
-    ).toBe(false);
+      classifyMessageSource(
+        message({ providerInstance: "shop@example.invalid" }),
+        "work@example.invalid"
+      )
+    ).toBe("other");
   });
 
-  it("ignores an unattributed event while filtered", () => {
-    expect(messageMatchesSource(message({ providerInstance: "" }), "work@example.invalid")).toBe(
-      false
-    );
+  it("marks an unattributed event as unknown while filtered", () => {
+    // Not `other`: without an owning instance the record may belong to the
+    // active source, so the list must refresh through its filtered read rather
+    // than drop the event or apply it blindly.
+    expect(
+      classifyMessageSource(
+        message({ providerInstance: "" }),
+        "work@example.invalid"
+      )
+    ).toBe("unknown");
   });
 });
 

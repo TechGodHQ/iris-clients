@@ -14,8 +14,8 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { fetchThreadPage, ApiError, type ThreadPage } from "../lib/iris-api";
 import { applyMessageToThreadList, matchesThread } from "../lib/live-updates";
 import {
+  classifyMessageSource,
   getSelectedSource,
-  messageMatchesSource,
   normalizeSource,
   setSelectedSource,
 } from "../lib/source-filter";
@@ -363,8 +363,18 @@ export function useThreads() {
    */
   const applyMessage = useCallback(
     (message: IrisMessage) => {
-      // A filtered list only accepts events from its own source (IRISC-40).
-      if (!messageMatchesSource(message, filterRef.current)) return;
+      // A filtered list accepts its own source's events and refuses another
+      // source's. An event with no owning instance cannot be attributed: it
+      // refreshes the filtered page 1 instead of being dropped, so a record
+      // without the optional carrier still updates the narrowed list (IRISC-40).
+      const match = classifyMessageSource(message, filterRef.current);
+      if (match === "other") return;
+      if (match === "unknown") {
+        queueUnknownEvent(message.id);
+        pendingRefreshRef.current = true;
+        drainPendingRefresh();
+        return;
+      }
       const current = stateRef.current;
       if (current.status !== "loaded") {
         queueUnknownEvent(message.id);

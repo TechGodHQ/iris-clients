@@ -12,6 +12,7 @@ import { test, expect, type APIRequestContext, type Page } from "@playwright/tes
 import {
   ARCHIVE,
   DUAL_THREAD_ID,
+  SHOP,
   SOURCES,
   TELEGRAM,
   THREADS_BY_SOURCE,
@@ -279,6 +280,52 @@ test.describe("Source picker (IRISC-40)", () => {
     ).length;
     expect(listCallsAfter).toBe(listCallsBefore);
 
+    // A record with no owning instance at all is not dropped silently: while
+    // filtered it is covered by a filtered page-1 refresh, so the server-side
+    // filter decides whether it belongs here.
+    const filteredListCalls = async () =>
+      (await recordedRequests(request)).filter(
+        (call) =>
+          call.url.startsWith("/api/threads") &&
+          new URL(call.url, BASE).searchParams.get("provider_instance") === WORK
+      ).length;
+    const filteredBefore = await filteredListCalls();
+    const unattributed = await request.post(`${BASE}/__fixture/emit`, {
+      data: {
+        thread_id: DUAL_THREAD_ID,
+        message: {
+          id: "3d4e5f60-7182-4a9b-8c1d-0000000a11ce",
+          thread_id: DUAL_THREAD_ID,
+          source: "email",
+          source_id: "synthetic-live-unattributed",
+          sender: {
+            id: "8b1d4a40-1b0e-4c1e-9c3b-4d2e5f6071ff",
+            source: "email",
+            source_id: "unknown@example.invalid",
+            display_name: "Unknown sender",
+            avatar_url: null,
+            metadata: null,
+          },
+          kind: "text",
+          body: "Unattributed live message",
+          attachments: [],
+          timestamp: new Date(Date.UTC(2026, 11, 25, 7, 0, 0)).toISOString(),
+          is_outbound: false,
+          metadata: null,
+        },
+      },
+    });
+    expect(((await unattributed.json()) as { delivered: number }).delivered).toBe(1);
+    await expect
+      .poll(filteredListCalls, { timeout: 10000 })
+      .toBeGreaterThan(filteredBefore);
+    // The refresh keeps the fixture row's unread count; the event was never
+    // applied blindly to the narrowed list.
+    await expect(
+      dualRow.locator(`[data-testid="thread-unread-${DUAL_THREAD_ID}"]`)
+    ).toHaveText("1");
+    await expect(page.getByText("Unattributed live message", { exact: true })).toHaveCount(0);
+
     // Its own source's event still updates the row and badge.
     const workEmit = await request.post(`${BASE}/__fixture/emit`, {
       data: { thread_id: DUAL_THREAD_ID, provider_instance: WORK },
@@ -287,6 +334,103 @@ test.describe("Source picker (IRISC-40)", () => {
     await expect(
       dualRow.locator(`[data-testid="thread-unread-${DUAL_THREAD_ID}"]`)
     ).toHaveText("2", { timeout: 10000 });
+  });
+
+  test("open-thread live events stay scoped to the tapped instance", async ({
+    page,
+    request,
+  }) => {
+    await gotoAllowed(page);
+    await selectSource(page, WORK);
+
+    await page.locator(`[data-testid="thread-row-${DUAL_THREAD_ID}"]`).click();
+    await expect(page.locator('[data-testid="messages-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+
+    // Wait for the thread-scoped SSE subscription before emitting.
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(`${BASE}/__fixture/sse-clients`);
+          const payload = (await response.json()) as {
+            clients: { threadId: string | null }[];
+          };
+          return payload.clients.filter(
+            (client) => client.threadId === DUAL_THREAD_ID
+          ).length;
+        },
+        { timeout: 10000 }
+      )
+      .toBeGreaterThan(0);
+
+    const messageGets = async () =>
+      (await recordedRequests(request)).filter(
+        (call) =>
+          call.method === "GET" &&
+          call.url.startsWith(`/api/messages/${DUAL_THREAD_ID}`)
+      );
+    const getsBefore = (await messageGets()).length;
+
+    // A live event owned by the other mailbox holding this thread id is
+    // rejected without a reload.
+    const shopEmit = await request.post(`${BASE}/__fixture/emit`, {
+      data: {
+        thread_id: DUAL_THREAD_ID,
+        provider_instance: SHOP,
+        body: "Shop live leak",
+      },
+    });
+    expect(((await shopEmit.json()) as { delivered: number }).delivered).toBeGreaterThanOrEqual(1);
+    await page.waitForTimeout(500);
+    await expect(
+      page.getByText("Shop live leak", { exact: true })
+    ).toHaveCount(0);
+    expect((await messageGets()).length).toBe(getsBefore);
+
+    // A record with no attribution is not appended blindly: the open thread
+    // reloads through its filtered read instead.
+    const unattributed = await request.post(`${BASE}/__fixture/emit`, {
+      data: {
+        thread_id: DUAL_THREAD_ID,
+        message: {
+          id: "3d4e5f60-7182-4a9b-8c1d-0000000b22df",
+          thread_id: DUAL_THREAD_ID,
+          source: "email",
+          source_id: "synthetic-live-unattributed-open",
+          sender: {
+            id: "8b1d4a40-1b0e-4c1e-9c3b-4d2e5f6071fe",
+            source: "email",
+            source_id: "unknown@example.invalid",
+            display_name: "Unknown sender",
+            avatar_url: null,
+            metadata: null,
+          },
+          kind: "text",
+          body: "Unattributed open leak",
+          attachments: [],
+          timestamp: new Date(Date.UTC(2026, 11, 25, 7, 5, 0)).toISOString(),
+          is_outbound: false,
+          metadata: null,
+        },
+      },
+    });
+    expect(((await unattributed.json()) as { delivered: number }).delivered).toBeGreaterThanOrEqual(1);
+    await expect
+      .poll(async () => (await messageGets()).length, { timeout: 10000 })
+      .toBeGreaterThan(getsBefore);
+
+    await expect(page.locator('[data-testid="messages-list"]')).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(
+      page.getByText("Unattributed open leak", { exact: true })
+    ).toHaveCount(0);
+    for (const call of await messageGets()) {
+      expect(new URL(call.url, BASE).searchParams.get("provider_instance")).toBe(
+        WORK
+      );
+    }
   });
 
   test("stays usable and clear of the top safe area at phone width", async ({ page }) => {

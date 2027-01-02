@@ -760,3 +760,85 @@ describe("useMessages provider instance (IRISC-40)", () => {
     );
   });
 });
+
+/**
+ * IRISC-40 findings: live events on the open thread are scoped to the tapped
+ * instance, and an event without attribution reloads the thread through its
+ * filtered read instead of being appended blindly.
+ */
+describe("useMessages live-event instance scoping (IRISC-40)", () => {
+  const WORK = "work@example.invalid";
+  const SHOP = "shop@example.invalid";
+
+  it("ignores a live event owned by another instance", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [makeMessage(1)],
+      nextBefore: null,
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID, WORK));
+    await act(async () => {
+      await result.current.load();
+    });
+    const callsBefore = mockFetchMessagePage.mock.calls.length;
+
+    act(() => {
+      result.current.applyMessage({
+        ...makeMessage(9),
+        providerInstance: SHOP,
+      });
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      makeMessage(1).id,
+    ]);
+    // Another mailbox's event must not reload the open thread either.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it("reloads the filtered window for an unattributable live event", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [makeMessage(1)],
+      nextBefore: null,
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID, WORK));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const reload = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(reload.promise);
+    act(() => {
+      result.current.applyMessage({
+        ...makeMessage(9),
+        providerInstance: "",
+      });
+    });
+
+    // The reload names the open thread's instance, not the ambiguous id alone.
+    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(
+      THREAD_ID,
+      undefined,
+      WORK
+    );
+
+    await act(async () => {
+      reload.resolve({
+        messages: [makeMessage(1), makeMessage(2)],
+        nextBefore: null,
+      });
+      await reload.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      makeMessage(1).id,
+      makeMessage(2).id,
+    ]);
+    // The unattributable event itself was never appended blindly.
+    expect(
+      result.current.state.messages.some((m) => m.id === makeMessage(9).id)
+    ).toBe(false);
+  });
+});

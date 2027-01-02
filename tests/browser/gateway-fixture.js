@@ -189,13 +189,15 @@ function makeSentMessage(threadId, body, providerInstance) {
       Date.UTC(2026, 11, 25, 5, 0, 0) + sendCounter * 1000
     ).toISOString(),
     is_outbound: true,
-    provider_instance: provider,
     metadata: null,
   };
 }
 
 // Synthetic inbound message for the SSE fixture. Timestamps sit after every
 // paged fixture window so a live event always sorts as the newest message.
+// Attribution lives on the embedded sender Contact (`provider_instance`), the
+// only owning-instance field the contract declares; the Message record itself
+// carries none.
 function makeLiveMessage(threadId, body, providerInstance) {
   sseCounter += 1;
   const suffix = sseCounter.toString(16).padStart(12, '0');
@@ -221,7 +223,6 @@ function makeLiveMessage(threadId, body, providerInstance) {
       Date.UTC(2026, 11, 25, 6, 0, 0) + sseCounter * 1000
     ).toISOString(),
     is_outbound: false,
-    provider_instance: provider,
     metadata: null,
   };
 }

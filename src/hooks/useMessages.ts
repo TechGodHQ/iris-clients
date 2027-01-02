@@ -262,10 +262,25 @@ export function useMessages(threadId: string, providerInstance?: string) {
    * the first load are merged into that load's snapshot. While a full reload
    * is owed or in flight the message is also buffered, because the reload's
    * snapshot can predate it and the retained SSE cursor will not replay it.
+   *
+   * When the open thread names its owning instance (IRISC-40), a live event
+   * attributed to a different instance is ignored: the same thread id can be
+   * held by two mailboxes (IRIS-105). An event with no attribution cannot be
+   * trusted into the window, so it reloads the thread through the filtered
+   * read instead of being dropped (a follow-up reload is queued when one is
+   * already in flight, so the snapshot cannot swallow it).
    */
   const applyMessage = useCallback(
     (message: IrisMessage) => {
       if (message.threadId !== threadId) return;
+      if (provider) {
+        if (message.providerInstance === "") {
+          pendingReloadRef.current = true;
+          drainPendingReload();
+          return;
+        }
+        if (message.providerInstance !== provider) return;
+      }
       if (reloadInFlightRef.current || pendingReloadRef.current) {
         const buffered = liveBufferRef.current;
         if (!buffered.some((entry) => entry.id === message.id)) {
@@ -280,7 +295,7 @@ export function useMessages(threadId: string, providerInstance?: string) {
         return { ...prev, messages };
       });
     },
-    [threadId]
+    [threadId, provider, drainPendingReload]
   );
 
   /**

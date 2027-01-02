@@ -18,9 +18,12 @@ export interface IrisMessage {
   isOutbound: boolean;
   kind: string;
   /**
-   * Configured provider instance that owns the message (IRISC-40). Empty when
-   * the record predates per-instance ownership; the live thread list uses it
-   * to keep a filtered view from applying another source's event.
+   * Configured provider instance that owns the message (IRISC-40), taken only
+   * from the embedded sender's declared `Contact.provider_instance`. The
+   * `Message` record itself declares no owning-instance field, so an empty
+   * value means the record cannot be attributed (a legacy record or an SSE
+   * payload without it); live handlers must treat that as unknown rather than
+   * as another source.
    */
   providerInstance: string;
 }
@@ -104,14 +107,15 @@ export function refineMessage(raw: unknown): IrisMessage {
       : null;
   const isOutbound = r.is_outbound === true;
   const kind = typeof r.kind === "string" && r.kind.length > 0 ? r.kind : "text";
-  // The normalized message may carry the owning instance at the top level;
-  // the sender contact is the documented fallback carrier.
+  // The published Message model declares no owning-instance field; only the
+  // embedded sender (a Contact) declares the optional `provider_instance`.
+  // Read that contract field alone — a top-level value is not part of the
+  // record the SDK promises and must not be trusted for attribution.
   const providerInstance =
-    typeof r.provider_instance === "string" && r.provider_instance.length > 0
-      ? r.provider_instance
-      : typeof sender.provider_instance === "string"
-        ? sender.provider_instance
-        : "";
+    typeof sender.provider_instance === "string" &&
+    sender.provider_instance.length > 0
+      ? sender.provider_instance
+      : "";
 
   return {
     id: r.id,

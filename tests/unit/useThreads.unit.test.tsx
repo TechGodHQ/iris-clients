@@ -667,6 +667,44 @@ describe("useThreads source filter (IRISC-40)", () => {
     );
   });
 
+  it("refreshes the filtered page for an unattributable live event instead of dropping it", async () => {
+    setSelectedSource(WORK);
+    const { result } = renderHook(() => useThreads());
+    await loadPage(result, [
+      thread(THREAD_A, "2026-12-31T06:00:00.000Z", 1, WORK),
+    ]);
+    const callsBefore = mockFetchThreadPage.mock.calls.length;
+
+    const refreshed = deferred<ThreadPage>();
+    mockFetchThreadPage.mockReturnValueOnce(refreshed.promise);
+    act(() => {
+      // The record carries no owning instance: the Message model declares no
+      // such field and the optional sender Contact carrier is absent.
+      result.current.applyMessage(
+        message(THREAD_A, "2026-12-31T07:00:00.000Z", "unattributed-event", "")
+      );
+    });
+
+    // Not dropped: a filtered page-1 read covers the event.
+    expect(mockFetchThreadPage).toHaveBeenCalledTimes(callsBefore + 1);
+    expect(mockFetchThreadPage).toHaveBeenLastCalledWith(undefined, WORK);
+
+    await act(async () => {
+      refreshed.resolve({
+        threads: [thread(THREAD_A, "2026-12-31T07:00:00.000Z", 2, WORK)],
+        nextCursor: null,
+      });
+      await refreshed.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.threads[0].unread_count).toBe(2);
+    expect(result.current.state.threads[0].last_message_at).toBe(
+      "2026-12-31T07:00:00.000Z"
+    );
+  });
+
   it("clears back to All with one selection", async () => {
     setSelectedSource(WORK);
     const { result } = renderHook(() => useThreads());

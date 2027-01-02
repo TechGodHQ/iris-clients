@@ -46,6 +46,16 @@ describe("refineMessage", () => {
     expect(m.timestamp).toBe("2026-10-25T09:00:00Z");
     expect(m.isOutbound).toBe(false);
     expect(m.kind).toBe("text");
+    // The embedded sender Contact is the declared carrier of the instance.
+    expect(m.providerInstance).toBe("pilot@example.invalid");
+  });
+
+  it("ignores a top-level provider_instance the Message model does not declare", () => {
+    const raw = validRaw() as Record<string, unknown>;
+    delete (raw.sender as Record<string, unknown>).provider_instance;
+    raw.provider_instance = "top-level@example.invalid";
+    const m = refineMessage(raw);
+    expect(m.providerInstance).toBe("");
   });
 
   it("handles absent sender display_name with null", () => {
