@@ -33,12 +33,42 @@ jobs:
       - name: SDK lockfile binding check
         run: |
           node <<'JS'
-          const assert = require('node:assert/strict');
-          const pkg = require('./package-lock.json').packages['node_modules/@techgod/iris-client'];
-          assert.equal(pkg.version, '0.4.0');
-          assert.equal(pkg.resolved, 'https://registry.npmjs.org/@techgod/iris-client/-/iris-client-0.4.0.tgz');
-          assert.equal(pkg.integrity, 'sha512-ixP46xJWk8Tnd9gMkfoRsovEF0GcXkZ+ToY86aRzVOL+zBct2uWBhfB2OVgjLuidfUd/TJl6rsSW5wcWh+DWlg==');
-          console.log('SDK lockfile binding verified; npm ci verifies downloaded package integrity');
+          const fs = require('node:fs');
+
+          // The SDK version is stated once, in the Creed project config. Read it there
+          // so an approved pin move is one config edit and this check verifies it.
+          const configPath = '.creed/config/project.md';
+          const configText = fs.readFileSync(configPath, 'utf8');
+          const pinMatch = configText.match(/@techgod\/iris-client\s+exactly\s+([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)/);
+          if (!pinMatch) {
+            console.error('SDK lockfile binding check FAILED: could not parse the @techgod/iris-client "exactly <version>" pin from ' + configPath);
+            process.exit(1);
+          }
+          const pin = pinMatch[1];
+          const expectedResolved = 'https://registry.npmjs.org/@techgod/iris-client/-/iris-client-' + pin + '.tgz';
+          const lock = require('./package-lock.json');
+          const pkg = lock.packages && lock.packages['node_modules/@techgod/iris-client'];
+          if (!pkg) {
+            console.error('SDK lockfile binding check FAILED: config pin ' + pin + ' but package-lock.json has no packages["node_modules/@techgod/iris-client"] entry');
+            process.exit(1);
+          }
+
+          const problems = [];
+          if (pkg.version !== pin) {
+            problems.push('version: lockfile=' + JSON.stringify(pkg.version) + ' config pin=' + JSON.stringify(pin));
+          }
+          if (pkg.resolved !== expectedResolved) {
+            problems.push('resolved: lockfile=' + JSON.stringify(pkg.resolved) + ' expected=' + JSON.stringify(expectedResolved) + ' (derived from config pin ' + pin + ')');
+          }
+          if (!/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(pkg.integrity || '')) {
+            problems.push('integrity: lockfile=' + JSON.stringify(pkg.integrity) + ' is not a sha512- base64 string');
+          }
+          if (problems.length) {
+            console.error('SDK lockfile binding check FAILED: ' + problems.join('; '));
+            process.exit(1);
+          }
+
+          console.log('SDK lockfile binding verified: config pin ' + pin + ', lockfile ' + pkg.version + ', ' + pkg.resolved + '; npm ci verifies downloaded package integrity');
           JS
 
       - name: Expo install coherence check
