@@ -10,6 +10,21 @@ import type { IrisThread } from "../types/thread";
 import type { IrisMessage } from "../types/message";
 
 /**
+ * Which visible row one message event belongs to (IRISC-40).
+ *
+ * Two configured mailboxes can hold the same thread id, so an event that names
+ * its owning instance must update only that instance's row; a legacy record
+ * with no instance keeps the id-only match.
+ */
+export function matchesThread(thread: IrisThread, message: IrisMessage): boolean {
+  if (thread.id !== message.threadId) return false;
+  if (message.providerInstance === "" || thread.provider_instance === "") {
+    return true;
+  }
+  return thread.provider_instance === message.providerInstance;
+}
+
+/**
  * Apply one live Message event to the loaded thread page.
  *
  * - A known thread moves to its `last_message_at` position (Iris orders the
@@ -22,7 +37,7 @@ export function applyMessageToThreadList(
   threads: IrisThread[],
   message: IrisMessage
 ): IrisThread[] | null {
-  const index = threads.findIndex((thread) => thread.id === message.threadId);
+  const index = threads.findIndex((thread) => matchesThread(thread, message));
   if (index === -1) return null;
 
   const current = threads[index];

@@ -52,6 +52,7 @@ const makeMessage = (i: number): IrisMessage => ({
   timestamp: new Date(Date.UTC(2026, 9, 25, 9, 0, 0) + i * 60_000).toISOString(),
   isOutbound: i % 2 === 0,
   kind: "text",
+  providerInstance: "pilot@example.invalid",
 });
 
 const LATEST_WINDOW = Array.from({ length: 20 }, (_, i) => makeMessage(5 + i));
@@ -94,7 +95,7 @@ describe("useMessages", () => {
       await loadPromise;
     });
 
-    expect(mockFetchMessagePage).toHaveBeenCalledWith(THREAD_ID);
+    expect(mockFetchMessagePage).toHaveBeenCalledWith(THREAD_ID, undefined, undefined);
     expect(result.current.state).toEqual({
       status: "loaded",
       messages: LATEST_WINDOW,
@@ -176,7 +177,7 @@ describe("useMessages", () => {
       await result.current.loadEarlier();
     });
 
-    expect(mockFetchMessagePage).toHaveBeenNthCalledWith(2, THREAD_ID, "cursor");
+    expect(mockFetchMessagePage).toHaveBeenNthCalledWith(2, THREAD_ID, "cursor", undefined);
     if (result.current.state.status !== "loaded") throw new Error("not loaded");
     expect(result.current.state.messages.map((m) => m.body)).toEqual(
       Array.from({ length: 25 }, (_, i) => `Message ${i}`)
@@ -307,7 +308,7 @@ describe("useMessages", () => {
     });
     // The deferred full reload ran once the earlier page settled.
     expect(mockFetchMessagePage).toHaveBeenCalledTimes(3);
-    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(THREAD_ID);
+    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(THREAD_ID, undefined, undefined);
     expect(result.current.state).toEqual({ status: "loading" });
 
     await act(async () => {
@@ -355,6 +356,7 @@ describe("useMessages", () => {
       senderName: "Pilot Example",
       senderSourceId: "pilot@example.invalid",
       body: `Sent ${i}`,
+      providerInstance: "pilot@example.invalid",
       timestamp: new Date(
         Date.UTC(2026, 11, 25, 5, 0, 0) + i * 1000
       ).toISOString(),
@@ -388,7 +390,8 @@ describe("useMessages", () => {
       expect(ok).toBe(true);
       expect(mockSendThreadMessage).toHaveBeenCalledWith(
         THREAD_ID,
-        "A new message"
+        "A new message",
+        undefined
       );
       expect(result.current.sendStatus).toBe("idle");
       expect(result.current.sendError).toBeNull();
@@ -687,5 +690,155 @@ describe("useMessages", () => {
       makeMessage(2).id,
       live.id,
     ]);
+  });
+});
+
+/**
+ * IRISC-40: the open thread's exact configured instance travels with every
+ * message read and with a reply, so two mailboxes holding one thread id stay
+ * distinct.
+ */
+describe("useMessages provider instance (IRISC-40)", () => {
+  const WORK = "work@example.invalid";
+
+  it("loads and pages messages with provider_instance", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: LATEST_WINDOW,
+      nextBefore: "before-cursor",
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID, WORK));
+
+    await act(async () => {
+      await result.current.load();
+    });
+    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(
+      THREAD_ID,
+      undefined,
+      WORK
+    );
+
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: EARLIER_WINDOW,
+      nextBefore: null,
+    });
+    await act(async () => {
+      await result.current.loadEarlier();
+    });
+    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(
+      THREAD_ID,
+      "before-cursor",
+      WORK
+    );
+  });
+
+  it("sends the reply through the same provider", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: LATEST_WINDOW,
+      nextBefore: null,
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID, WORK));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const sent = {
+      ...makeMessage(40),
+      providerInstance: WORK,
+      isOutbound: true,
+    };
+    mockSendThreadMessage.mockResolvedValueOnce(sent);
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.send("Reply text");
+    });
+
+    expect(ok).toBe(true);
+    expect(mockSendThreadMessage).toHaveBeenCalledWith(
+      THREAD_ID,
+      "Reply text",
+      WORK
+    );
+  });
+});
+
+/**
+ * IRISC-40 findings: live events on the open thread are scoped to the tapped
+ * instance, and an event without attribution reloads the thread through its
+ * filtered read instead of being appended blindly.
+ */
+describe("useMessages live-event instance scoping (IRISC-40)", () => {
+  const WORK = "work@example.invalid";
+  const SHOP = "shop@example.invalid";
+
+  it("ignores a live event owned by another instance", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [makeMessage(1)],
+      nextBefore: null,
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID, WORK));
+    await act(async () => {
+      await result.current.load();
+    });
+    const callsBefore = mockFetchMessagePage.mock.calls.length;
+
+    act(() => {
+      result.current.applyMessage({
+        ...makeMessage(9),
+        providerInstance: SHOP,
+      });
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      makeMessage(1).id,
+    ]);
+    // Another mailbox's event must not reload the open thread either.
+    expect(mockFetchMessagePage).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it("reloads the filtered window for an unattributable live event", async () => {
+    mockFetchMessagePage.mockResolvedValueOnce({
+      messages: [makeMessage(1)],
+      nextBefore: null,
+    });
+    const { result } = renderHook(() => useMessages(THREAD_ID, WORK));
+    await act(async () => {
+      await result.current.load();
+    });
+
+    const reload = deferred<MessagePage>();
+    mockFetchMessagePage.mockReturnValueOnce(reload.promise);
+    act(() => {
+      result.current.applyMessage({
+        ...makeMessage(9),
+        providerInstance: "",
+      });
+    });
+
+    // The reload names the open thread's instance, not the ambiguous id alone.
+    expect(mockFetchMessagePage).toHaveBeenLastCalledWith(
+      THREAD_ID,
+      undefined,
+      WORK
+    );
+
+    await act(async () => {
+      reload.resolve({
+        messages: [makeMessage(1), makeMessage(2)],
+        nextBefore: null,
+      });
+      await reload.promise;
+      await Promise.resolve();
+    });
+
+    if (result.current.state.status !== "loaded") throw new Error("not loaded");
+    expect(result.current.state.messages.map((m) => m.id)).toEqual([
+      makeMessage(1).id,
+      makeMessage(2).id,
+    ]);
+    // The unattributable event itself was never appended blindly.
+    expect(
+      result.current.state.messages.some((m) => m.id === makeMessage(9).id)
+    ).toBe(false);
   });
 });

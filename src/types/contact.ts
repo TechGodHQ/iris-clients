@@ -7,7 +7,6 @@
  * typed error so malformed provider data surfaces before it reaches the UI —
  * the same contract `refineThread`/`refineMessage` apply to their records.
  */
-import type { Contact } from "@techgod/iris-client";
 
 export interface IrisContact {
   id: string; // UUID - mandatory
@@ -25,7 +24,7 @@ export class ContactRefinementError extends Error {
   }
 }
 
-export function refineContact(raw: Contact): IrisContact {
+export function refineContact(raw: unknown): IrisContact {
   const r = raw as Record<string, unknown>;
 
   // Mandatory: id

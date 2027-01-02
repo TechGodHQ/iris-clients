@@ -142,7 +142,7 @@ The exported client calls same-origin `/api`, so no cross-origin request (and no
 
 ## SDK
 
-`@techgod/iris-client@0.4.0` — npm registry, integrity verified in package-lock.json.
+`@techgod/iris-client@0.5.1` — npm registry, integrity verified in package-lock.json.
 
 Thread fields used: `id` (UUID, mandatory), `source` (mandatory), `last_message_at` (RFC-3339, mandatory), `provider_instance` (optional), `title` (optional), `unread_count` (optional).
 

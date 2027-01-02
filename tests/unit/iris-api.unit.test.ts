@@ -8,6 +8,7 @@ import {
   fetchMessagePage,
   fetchThreadPage,
   fetchContactPage,
+  fetchProviderList,
   sendThreadMessage,
   CONTACT_PAGE_SIZE,
   MESSAGE_PAGE_SIZE,
@@ -32,11 +33,13 @@ import {
 const mockListThreads = jest.fn();
 const mockListMessages = jest.fn();
 const mockListContacts = jest.fn();
+const mockListProviders = jest.fn();
 const mockSendMessage = jest.fn();
 const mockIrisClient = jest.fn().mockImplementation(() => ({
   listThreads: mockListThreads,
   listMessages: mockListMessages,
   listContacts: mockListContacts,
+  listProviders: mockListProviders,
   sendMessage: mockSendMessage,
 }));
 
@@ -592,5 +595,104 @@ describe("fixture contacts cursor contract (IRISC-15)", () => {
     // The two contacts sharing "Shared Team" tie-break by source: gmail before imap.
     const shared = CONTACTS_ALL.filter((c) => c.display_name === "Shared Team");
     expect(shared.map((c) => c.source)).toEqual(["gmail", "imap"]);
+  });
+});
+
+/**
+ * IRISC-40: the source picker reads listProviders(), and every thread/message
+ * read and send carries the exact configured instance so two mailboxes holding
+ * one thread id stay distinct.
+ */
+describe("provider source lists and filters (IRISC-40)", () => {
+  beforeEach(() => {
+    setGatewayUrlOverride(GATEWAY);
+    mockListProviders.mockReset();
+    mockListThreads.mockReset();
+    mockListMessages.mockReset();
+    mockSendMessage.mockReset();
+  });
+  afterEach(() => setGatewayUrlOverride(null));
+
+  const provider = {
+    id: "work@example.invalid",
+    name: "Work mail",
+    provider_type: "email",
+    capabilities: ["send", "attachments"],
+  };
+
+  it("returns every configured provider instance from listProviders()", async () => {
+    mockListProviders.mockResolvedValue([provider]);
+    const providers = await fetchProviderList();
+    expect(providers).toEqual([
+      {
+        id: "work@example.invalid",
+        name: "Work mail",
+        providerType: "email",
+        capabilities: ["send", "attachments"],
+      },
+    ]);
+  });
+
+  it("rejects a malformed provider record instead of showing a partial picker", async () => {
+    mockListProviders.mockResolvedValue([{ id: "x", name: "X" }]);
+    await expect(fetchProviderList()).rejects.toThrow("Invalid provider response");
+  });
+
+  it("rejects a non-array provider response", async () => {
+    mockListProviders.mockResolvedValue({ error: "remote detail" });
+    await expect(fetchProviderList()).rejects.toThrow("Invalid provider response");
+  });
+
+  it("sends provider_instance on the first thread page", async () => {
+    mockListThreads.mockResolvedValue([]);
+    await fetchThreadPage(undefined, "work@example.invalid");
+    expect(mockListThreads).toHaveBeenCalledWith({
+      limit: PAGE_SIZE,
+      provider_instance: "work@example.invalid",
+    });
+  });
+
+  it("keeps provider_instance on a cursor page", async () => {
+    mockListThreads.mockResolvedValue([]);
+    await fetchThreadPage("cursor", "work@example.invalid");
+    expect(mockListThreads).toHaveBeenCalledWith({
+      limit: PAGE_SIZE,
+      cursor: "cursor",
+      provider_instance: "work@example.invalid",
+    });
+  });
+
+  it("sends provider_instance when loading messages", async () => {
+    mockListMessages.mockResolvedValue([]);
+    await fetchMessagePage("thread-id", "before", "work@example.invalid");
+    expect(mockListMessages).toHaveBeenCalledWith({
+      thread_id: "thread-id",
+      limit: MESSAGE_PAGE_SIZE,
+      before: "before",
+      provider_instance: "work@example.invalid",
+    });
+  });
+
+  it("sends the owning provider on a reply", async () => {
+    mockSendMessage.mockResolvedValue({
+      id: "m",
+      thread_id: "thread-id",
+      source: "email",
+      source_id: "s",
+      sender: { id: "c", source: "email", source_id: "c" },
+      kind: "text",
+      body: "hi",
+      attachments: [],
+      timestamp: "2026-12-31T00:00:00Z",
+      is_outbound: true,
+      metadata: null,
+      provider_instance: "work@example.invalid",
+    });
+    await sendThreadMessage("thread-id", "hi", "work@example.invalid");
+    expect(mockSendMessage).toHaveBeenCalledWith({
+      thread_id: "thread-id",
+      body: "hi",
+      provider: "work@example.invalid",
+    });
   });
 });

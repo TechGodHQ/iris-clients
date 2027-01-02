@@ -12,7 +12,13 @@
  */
 import { useState, useCallback, useRef, useEffect } from "react";
 import { fetchThreadPage, ApiError, type ThreadPage } from "../lib/iris-api";
-import { applyMessageToThreadList } from "../lib/live-updates";
+import { applyMessageToThreadList, matchesThread } from "../lib/live-updates";
+import {
+  classifyMessageSource,
+  getSelectedSource,
+  normalizeSource,
+  setSelectedSource,
+} from "../lib/source-filter";
 import type { IrisThread } from "../types/thread";
 import type { IrisMessage } from "../types/message";
 
@@ -56,7 +62,7 @@ function applyLiveEventToSnapshot(
   threads: IrisThread[],
   message: IrisMessage
 ): IrisThread[] {
-  const row = threads.find((thread) => thread.id === message.threadId);
+  const row = threads.find((thread) => matchesThread(thread, message));
   if (!row) return threads;
   if (
     new Date(message.timestamp).getTime() <=
@@ -69,6 +75,12 @@ function applyLiveEventToSnapshot(
 
 export function useThreads() {
   const [state, setState] = useState<ThreadsState>({ status: "idle" });
+  // Active source filter (IRISC-40); null = "All". Seeded from module memory so
+  // returning from a thread restores the filtered list.
+  const [source, setSource] = useState<string | null>(() => getSelectedSource());
+  // Every fetch reads the filter from this ref so a selection change cannot
+  // race a request that was prepared from a stale render.
+  const filterRef = useRef<string | null>(source);
   // Generation counter: incremented on reset so stale callbacks ignore results
   const genRef = useRef(0);
   // In-flight guard: true while any fetch is running
@@ -146,7 +158,10 @@ export function useThreads() {
     const covering = pendingEventIdsRef.current;
     pendingEventIdsRef.current = [];
     try {
-      const page: ThreadPage = await fetchThreadPage();
+      const page: ThreadPage = await fetchThreadPage(
+        undefined,
+        filterRef.current ?? undefined
+      );
       if (genRef.current !== gen) return;
       for (const id of covering) rememberEvent(id);
       // Known-thread events buffered while this refresh was owed or in flight
@@ -216,7 +231,10 @@ export function useThreads() {
     const gen = ++genRef.current;
     setState({ status: "loading" });
     try {
-      const page: ThreadPage = await fetchThreadPage();
+      const page: ThreadPage = await fetchThreadPage(
+        undefined,
+        filterRef.current ?? undefined
+      );
       if (genRef.current !== gen) return; // stale — reset happened
       setState({
         status: "loaded",
@@ -235,6 +253,32 @@ export function useThreads() {
     }
   }, [drainPendingRefresh]);
 
+  /**
+   * Choose one configured provider instance, or null for "All" (IRISC-40).
+   *
+   * A real change invalidates any in-flight request and everything parked for
+   * it, remembers the choice for the next mount (returning from a thread) and
+   * reloads the first page under the new filter.
+   */
+  const selectSource = useCallback(
+    (providerInstance: string | null) => {
+      const next = normalizeSource(providerInstance);
+      if (filterRef.current === next) return;
+      filterRef.current = next;
+      setSelectedSource(next);
+      setSource(next);
+      genRef.current++; // invalidate the in-flight request
+      inflightRef.current = false;
+      pendingRefreshRef.current = false;
+      refreshInFlightRef.current = false;
+      refreshBufferRef.current = [];
+      pendingEventIdsRef.current = [];
+      seenEventIdsRef.current = [];
+      void load();
+    },
+    [load]
+  );
+
   const loadMore = useCallback(async (cursor: string) => {
     if (inflightRef.current) return; // prevent race
     if (state.status !== "loaded") return;
@@ -246,7 +290,10 @@ export function useThreads() {
       prev.status === "loaded" ? { ...prev, loadMoreError: null } : prev
     );
     try {
-      const page: ThreadPage = await fetchThreadPage(cursor);
+      const page: ThreadPage = await fetchThreadPage(
+        cursor,
+        filterRef.current ?? undefined
+      );
       if (genRef.current !== gen) return;
       // Merge into the committed list rather than the click-time snapshot: a
       // live event applied while this page was in flight has already updated
@@ -293,6 +340,10 @@ export function useThreads() {
     refreshInFlightRef.current = false;
     refreshBufferRef.current = [];
     pendingEventIdsRef.current = [];
+    // A different gateway may not carry the selected instance at all.
+    filterRef.current = null;
+    setSelectedSource(null);
+    setSource(null);
     setState({ status: "idle" });
   }, []);
 
@@ -312,6 +363,18 @@ export function useThreads() {
    */
   const applyMessage = useCallback(
     (message: IrisMessage) => {
+      // A filtered list accepts its own source's events and refuses another
+      // source's. An event with no owning instance cannot be attributed: it
+      // refreshes the filtered page 1 instead of being dropped, so a record
+      // without the optional carrier still updates the narrowed list (IRISC-40).
+      const match = classifyMessageSource(message, filterRef.current);
+      if (match === "other") return;
+      if (match === "unknown") {
+        queueUnknownEvent(message.id);
+        pendingRefreshRef.current = true;
+        drainPendingRefresh();
+        return;
+      }
       const current = stateRef.current;
       if (current.status !== "loaded") {
         queueUnknownEvent(message.id);
@@ -350,5 +413,14 @@ export function useThreads() {
     [drainPendingRefresh, queueUnknownEvent, rememberEvent]
   );
 
-  return { state, load, loadMore, refresh, applyMessage, reset };
+  return {
+    state,
+    source,
+    selectSource,
+    load,
+    loadMore,
+    refresh,
+    applyMessage,
+    reset,
+  };
 }

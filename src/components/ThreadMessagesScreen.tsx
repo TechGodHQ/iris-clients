@@ -27,6 +27,12 @@ import type { IrisMessage } from "../types/message";
 interface Props {
   threadId: string;
   threadTitle?: string | null;
+  /**
+   * Exact configured instance the thread was opened from (IRISC-40). Sent on
+   * message load and on reply so two mailboxes holding one thread id stay
+   * distinct.
+   */
+  providerInstance?: string | null;
   /** Web route and native header both return to the threads list. */
   onBack?: () => void;
 }
@@ -82,10 +88,11 @@ function MessageRow({ message }: { message: IrisMessage }) {
 export default function ThreadMessagesScreen({
   threadId,
   threadTitle,
+  providerInstance,
   onBack,
 }: Props) {
   const { state, load, loadEarlier, send, sendStatus, sendError, applyMessage } =
-    useMessages(threadId);
+    useMessages(threadId, providerInstance ?? undefined);
   const insets = useSafeAreaInsets();
   const [draft, setDraft] = React.useState("");
   const sending = sendStatus === "sending";

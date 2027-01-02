@@ -6,7 +6,6 @@
  * typed error so malformed provider data surfaces before it reaches the UI —
  * the same contract `refineThread` applies to thread records.
  */
-import type { Message } from "@techgod/iris-client";
 
 export interface IrisMessage {
   id: string; // UUID - mandatory
@@ -18,6 +17,15 @@ export interface IrisMessage {
   timestamp: string; // RFC-3339 - mandatory and used as the `before` cursor
   isOutbound: boolean;
   kind: string;
+  /**
+   * Configured provider instance that owns the message (IRISC-40), taken only
+   * from the embedded sender's declared `Contact.provider_instance`. The
+   * `Message` record itself declares no owning-instance field, so an empty
+   * value means the record cannot be attributed (a legacy record or an SSE
+   * payload without it); live handlers must treat that as unknown rather than
+   * as another source.
+   */
+  providerInstance: string;
 }
 
 export class MessageRefinementError extends Error {
@@ -31,7 +39,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function refineMessage(raw: Message): IrisMessage {
+export function refineMessage(raw: unknown): IrisMessage {
   const r = raw as Record<string, unknown>;
 
   // Mandatory: id
@@ -99,6 +107,15 @@ export function refineMessage(raw: Message): IrisMessage {
       : null;
   const isOutbound = r.is_outbound === true;
   const kind = typeof r.kind === "string" && r.kind.length > 0 ? r.kind : "text";
+  // The published Message model declares no owning-instance field; only the
+  // embedded sender (a Contact) declares the optional `provider_instance`.
+  // Read that contract field alone — a top-level value is not part of the
+  // record the SDK promises and must not be trusted for attribution.
+  const providerInstance =
+    typeof sender.provider_instance === "string" &&
+    sender.provider_instance.length > 0
+      ? sender.provider_instance
+      : "";
 
   return {
     id: r.id,
@@ -110,5 +127,6 @@ export function refineMessage(raw: Message): IrisMessage {
     timestamp: r.timestamp,
     isOutbound,
     kind,
+    providerInstance,
   };
 }

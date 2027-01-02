@@ -3,13 +3,16 @@ import {
   View,
   Text,
   FlatList,
+  ScrollView,
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useThreads } from "../hooks/useThreads";
+import { useSources, type SourcesState } from "../hooks/useSources";
 import { useLiveEvents } from "../hooks/useLiveEvents";
+import { groupProviders, providerDisplayName } from "../lib/provider-groups";
 import type { IrisThread } from "../types/thread";
 
 interface Props {
@@ -43,6 +46,116 @@ function providerLabel(thread: IrisThread): string {
   return thread.source;
 }
 
+/** One picker chip ("All" or one configured instance). */
+function SourceChip({
+  label,
+  testID,
+  active,
+  onPress,
+}: {
+  label: string;
+  testID: string;
+  active: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <TouchableOpacity
+      style={[styles.chip, active && styles.chipActive]}
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={`Filter by ${label}`}
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+    >
+      <Text style={[styles.chipText, active && styles.chipTextActive]} numberOfLines={1}>
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
+/**
+ * Source filter (IRISC-40): "All", then every configured instance grouped by
+ * provider type. The strip scrolls horizontally so ~20 instances stay usable
+ * at phone width; the summary line above it always names the active filter and
+ * offers a one-tap Clear.
+ */
+function SourceFilterBar({
+  sourcesState,
+  source,
+  onSelect,
+}: {
+  sourcesState: SourcesState;
+  source: string | null;
+  onSelect: (providerInstance: string | null) => void;
+}) {
+  const groups =
+    sourcesState.status === "loaded" ? groupProviders(sourcesState.providers) : [];
+  const active =
+    source === null
+      ? null
+      : groups
+          .flatMap((group) => group.providers)
+          .find((provider) => provider.id === source) ?? null;
+  const activeLabel = source === null ? "All" : active ? providerDisplayName(active) : source;
+
+  return (
+    <View style={styles.filterArea}>
+      <View style={styles.filterSummary}>
+        <Text style={styles.filterSummaryText} testID="active-source-label">
+          {`Source: ${activeLabel}`}
+        </Text>
+        {source !== null && (
+          <TouchableOpacity
+            style={styles.clearBtn}
+            testID="clear-source-filter"
+            accessibilityRole="button"
+            accessibilityLabel="Clear source filter"
+            onPress={() => onSelect(null)}
+          >
+            <Text style={styles.clearBtnText}>Clear</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+      {sourcesState.status === "error" ? (
+        <Text style={styles.filterError} testID="source-filter-error">
+          {sourcesState.message}
+        </Text>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          testID="source-filter"
+          contentContainerStyle={styles.filterStrip}
+        >
+          <SourceChip
+            label="All"
+            testID="source-filter-all"
+            active={source === null}
+            onPress={() => onSelect(null)}
+          />
+          {groups.map((group) => (
+            <React.Fragment key={group.type}>
+              <Text style={styles.groupLabel} testID={`source-group-${group.type}`}>
+                {group.label}
+              </Text>
+              {group.providers.map((provider) => (
+                <SourceChip
+                  key={provider.id}
+                  label={providerDisplayName(provider)}
+                  testID={`source-filter-${provider.id}`}
+                  active={source === provider.id}
+                  onPress={() => onSelect(provider.id)}
+                />
+              ))}
+            </React.Fragment>
+          ))}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
 function ThreadRow({
   thread,
   onPress,
@@ -72,6 +185,7 @@ function ThreadRow({
           {thread.unread_count > 0 && (
             <View
               style={styles.badge}
+              testID={`thread-unread-${thread.id}`}
               accessibilityLabel={`${thread.unread_count} unread`}
             >
               <Text style={styles.badgeText}>{thread.unread_count}</Text>
@@ -94,12 +208,30 @@ export default function ThreadsScreen({
   onOpenContacts,
   onOpenSettings,
 }: Props) {
-  const { state, load, loadMore, refresh, applyMessage } = useThreads();
+  const { state, source, selectSource, load, loadMore, refresh, applyMessage } =
+    useThreads();
+  const { state: sourcesState, load: loadSources } = useSources();
   const insets = useSafeAreaInsets();
 
   React.useEffect(() => {
     load();
   }, [load]);
+
+  // The picker is one extra list read; a failure keeps the list unfiltered.
+  React.useEffect(() => {
+    void loadSources();
+  }, [loadSources]);
+
+  const activeProvider =
+    source !== null && sourcesState.status === "loaded"
+      ? sourcesState.providers.find((provider) => provider.id === source) ?? null
+      : null;
+  const activeSourceLabel =
+    source === null
+      ? null
+      : activeProvider
+        ? providerDisplayName(activeProvider)
+        : source;
 
   // The list stays live while the app is open: message events reorder rows and
   // bump unread badges, an expired cursor triggers refresh (full reload).
@@ -167,6 +299,13 @@ export default function ThreadsScreen({
         </View>
       </View>
 
+      {/* Source filter (IRISC-40): active source stays named above the strip */}
+      <SourceFilterBar
+        sourcesState={sourcesState}
+        source={source}
+        onSelect={selectSource}
+      />
+
       {/* Loading */}
       {state.status === "loading" && (
         <View style={styles.center} testID="loading-indicator">
@@ -196,13 +335,34 @@ export default function ThreadsScreen({
         </View>
       )}
 
-      {/* Empty */}
+      {/* Empty — a filtered empty result names the source and can clear it */}
       {state.status === "loaded" && state.threads.length === 0 && (
         <View style={styles.center} testID="empty-view">
-          <Text style={styles.emptyText}>No threads found</Text>
-          <Text style={styles.emptySubtext}>
-            Check your Iris instance for conversations.
-          </Text>
+          {source !== null ? (
+            <>
+              <Text style={styles.emptyText} testID="empty-filter-message">
+                {`No threads in ${activeSourceLabel}.`}
+              </Text>
+              <Text style={styles.emptySubtext}>
+                This source has no conversations yet.
+              </Text>
+              <TouchableOpacity
+                style={styles.retryBtn}
+                onPress={() => selectSource(null)}
+                testID="empty-clear-filter"
+                accessibilityRole="button"
+              >
+                <Text style={styles.retryText}>Show all threads</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <Text style={styles.emptyText}>No threads found</Text>
+              <Text style={styles.emptySubtext}>
+                Check your Iris instance for conversations.
+              </Text>
+            </>
+          )}
         </View>
       )}
 
@@ -280,6 +440,81 @@ const styles = StyleSheet.create({
     color: "#94a3b8",
     fontSize: 13,
     fontWeight: "500",
+  },
+  filterArea: {
+    borderBottomWidth: 1,
+    borderBottomColor: "#1e293b",
+    paddingBottom: 10,
+    backgroundColor: "#0f172a",
+  },
+  filterSummary: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 20,
+    paddingTop: 10,
+  },
+  filterSummaryText: {
+    color: "#94a3b8",
+    fontSize: 13,
+    fontWeight: "600",
+    flex: 1,
+  },
+  clearBtn: {
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+    backgroundColor: "#1e293b",
+    borderWidth: 1,
+    borderColor: "#334155",
+    marginLeft: 8,
+  },
+  clearBtnText: {
+    color: "#818cf8",
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  filterError: {
+    color: "#f87171",
+    fontSize: 12,
+    paddingHorizontal: 20,
+    paddingTop: 6,
+  },
+  filterStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingTop: 8,
+  },
+  chip: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: "#1e293b",
+    borderWidth: 1,
+    borderColor: "#334155",
+    marginRight: 8,
+    maxWidth: 220,
+  },
+  chipActive: {
+    backgroundColor: "#6366f1",
+    borderColor: "#6366f1",
+  },
+  chipText: {
+    color: "#94a3b8",
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  chipTextActive: {
+    color: "#fff",
+    fontWeight: "700",
+  },
+  groupLabel: {
+    color: "#475569",
+    fontSize: 11,
+    fontWeight: "700",
+    textTransform: "uppercase",
+    marginRight: 8,
   },
   center: {
     flex: 1,
